@@ -1,0 +1,90 @@
+name: delta-india-perps-v1
+venue: delta_india
+timeframes:
+  - 4h
+  - 1d
+
+symbols:
+  - symbol: BTCUSD
+    asset: BTC
+    tier: A
+    role: core
+    max_equity_pct: 15
+    notes: Deepest book; primary directional and regime anchor.
+
+  - symbol: ETHUSD
+    asset: ETH
+    tier: A
+    role: core
+    max_equity_pct: 15
+    notes: Deep liquidity; second core exposure.
+
+  - symbol: XAUTUSD
+    asset: XAUT
+    tier: A
+    role: gold
+    max_equity_pct: 12
+    notes: Gold proxy. Use macro features, not crypto on-chain features.
+
+  - symbol: SOLUSD
+    asset: SOL
+    tier: A
+    role: high_beta_l1
+    max_equity_pct: 12
+    notes: Liquid high-beta exposure.
+
+  - symbol: ZECUSD
+    asset: ZEC
+    tier: B
+    role: privacy
+    max_equity_pct: 8
+    notes: Event and narrative sensitive.
+
+  - symbol: AAVEUSD
+    asset: AAVE
+    tier: B
+    role: defi
+    max_equity_pct: 8
+    notes: DeFi beta with protocol fundamentals available from DefiLlama.
+
+  - symbol: UNIUSD
+    asset: UNI
+    tier: B
+    role: defi
+    max_equity_pct: 8
+    notes: DeFi beta with protocol fundamentals available from DefiLlama.
+
+  - symbol: DOGEUSD
+    asset: DOGE
+    tier: B
+    role: meme
+    max_equity_pct: 8
+    notes: Sentiment and retail-flow sensitive; strict stop discipline.
+
+  - symbol: AVAXUSD
+    asset: AVAX
+    tier: B
+    role: high_beta_l1
+    max_equity_pct: 8
+    notes: High-beta L1 exposure.
+
+  - symbol: LINKUSD
+    asset: LINK
+    tier: B
+    role: oracle_infra
+    max_equity_pct: 8
+    notes: Infrastructure beta.
+
+  - symbol: NEARUSD
+    asset: NEAR
+    tier: B
+    role: high_beta_l1
+    max_equity_pct: 8
+    notes: High-beta L1 exposure.
+
+  - symbol: XMRUSD
+    asset: XMR
+    tier: C
+    role: privacy
+    max_equity_pct: 3
+    notes: Thin book relative to majors; cap exposure and avoid size in weak liquidity.

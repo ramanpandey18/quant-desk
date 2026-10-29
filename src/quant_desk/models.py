@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+
+from quant_desk.constants import SOURCE, VENUE
+
+
+def utc_now() -> datetime:
+    return datetime.now(tz=UTC)
+
+
+def parse_datetime(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC)
+
+
+def float_or_none(value: object) -> float | None:
+    if value is None or value == "":
+        return None
+    return float(value)
+
+
+def int_or_none(value: object) -> int | None:
+    if value is None or value == "":
+        return None
+    return int(float(value))
+
+
+@dataclass(frozen=True, slots=True)
+class Candle:
+    symbol: str
+    resolution: str
+    ts: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+    venue: str = VENUE
+    source: str = SOURCE
+    ingested_at: datetime = field(default_factory=utc_now)
+
+    def as_row(self) -> tuple[object, ...]:
+        return (
+            self.venue,
+            self.symbol,
+            self.resolution,
+            self.ts,
+            self.open,
+            self.high,
+            self.low,
+            self.close,
+            self.volume,
+            self.source,
+            self.ingested_at,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Instrument:
+    symbol: str
+    product_id: int | None
+    description: str | None
+    contract_type: str | None
+    underlying_asset: str | None
+    quoting_asset: str | None
+    contract_value: float | None
+    tick_size: float | None
+    taker_fee: float | None
+    maker_fee: float | None
+    funding_interval_seconds: int | None
+    max_leverage_notional: float | None
+    launch_time: datetime | None
+    state: str | None
+    trading_status: str | None
+    raw: str
+    venue: str = VENUE
+    updated_at: datetime = field(default_factory=utc_now)
+
+    def as_row(self) -> tuple[object, ...]:
+        return (
+            self.venue,
+            self.symbol,
+            self.product_id,
+            self.description,
+            self.contract_type,
+            self.underlying_asset,
+            self.quoting_asset,
+            self.contract_value,
+            self.tick_size,
+            self.taker_fee,
+            self.maker_fee,
+            self.funding_interval_seconds,
+            self.max_leverage_notional,
+            self.launch_time,
+            self.state,
+            self.trading_status,
+            self.raw,
+            self.updated_at,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class TickerSnapshot:
+    symbol: str
+    observed_at: datetime
+    mark_price: float | None
+    spot_price: float | None
+    funding_rate: float | None
+    oi_contracts: float | None
+    oi_value_usd: float | None
+    turnover_usd: float | None
+    best_bid: float | None
+    best_ask: float | None
+    raw: str
+    venue: str = VENUE
+
+    def as_row(self) -> tuple[object, ...]:
+        return (
+            self.venue,
+            self.symbol,
+            self.observed_at,
+            self.mark_price,
+            self.spot_price,
+            self.funding_rate,
+            self.oi_contracts,
+            self.oi_value_usd,
+            self.turnover_usd,
+            self.best_bid,
+            self.best_ask,
+            self.raw,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class QualityIssue:
+    symbol: str
+    resolution: str
+    issue_type: str
+    severity: str
+    details: str
+    ts: datetime | None = None

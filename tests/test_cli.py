@@ -1,0 +1,27 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import pytest
+
+from quant_desk.cli import build_parser, parse_when, resolve_window
+
+
+def test_common_options_work_after_subcommand() -> None:
+    args = build_parser().parse_args(["coverage", "--data-dir", "/tmp/quant-desk"])
+    assert args.data_dir == "/tmp/quant-desk"
+
+
+def test_parse_when_treats_naive_dates_as_utc() -> None:
+    assert parse_when("2026-01-01") == datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def test_resolve_window_rejects_reversed_dates() -> None:
+    with pytest.raises(ValueError, match="start must be before end"):
+        resolve_window(start="2026-02-01", end="2026-01-01", years=1)
+
+
+def test_resolve_window_uses_years() -> None:
+    start, end = resolve_window(start=None, end="2026-01-01", years=1)
+    assert end == datetime(2026, 1, 1, tzinfo=UTC)
+    assert (end - start).days >= 365
