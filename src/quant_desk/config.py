@@ -25,8 +25,12 @@ class Settings(BaseSettings):
     delta_max_retries: int = 4
     delta_request_pause_seconds: float = 0.15
     delta_page_limit: int = 4000
+    context_config_path: Path = Path("configs/context.yaml")
+    context_timeout_seconds: float = 30.0
+    context_max_retries: int = 3
+    context_request_pause_seconds: float = 0.2
     log_level: str = "INFO"
-    user_agent: str = "quant-desk/0.1.0"
+    user_agent: str = "quant-desk/0.2.0"
 
     @field_validator("delta_base_url")
     @classmethod

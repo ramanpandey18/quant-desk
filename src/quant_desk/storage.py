@@ -9,7 +9,15 @@ from typing import Any
 
 import duckdb
 
-from quant_desk.models import Candle, Instrument, QualityIssue, TickerSnapshot, utc_now
+from quant_desk.models import (
+    Candle,
+    ContextPoint,
+    Instrument,
+    NewsItem,
+    QualityIssue,
+    TickerSnapshot,
+    utc_now,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +81,27 @@ CREATE TABLE IF NOT EXISTS ticker_snapshots (
     best_ask DOUBLE,
     raw VARCHAR,
     PRIMARY KEY (venue, symbol, observed_at)
+);
+
+CREATE TABLE IF NOT EXISTS context_series (
+    series_id VARCHAR NOT NULL,
+    category VARCHAR NOT NULL,
+    observation_date DATE NOT NULL,
+    value DOUBLE NOT NULL,
+    source VARCHAR NOT NULL,
+    metadata VARCHAR,
+    fetched_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (series_id, observation_date)
+);
+
+CREATE TABLE IF NOT EXISTS news_items (
+    item_id VARCHAR PRIMARY KEY,
+    source VARCHAR NOT NULL,
+    title VARCHAR NOT NULL,
+    link VARCHAR NOT NULL,
+    published_at TIMESTAMP,
+    summary VARCHAR,
+    fetched_at TIMESTAMP NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS ingest_runs (
@@ -148,6 +177,24 @@ class Storage:
         )
         return len(snapshots)
 
+    def upsert_context_points(self, points: Sequence[ContextPoint]) -> int:
+        if not points:
+            return 0
+        self._con.executemany(
+            "INSERT OR REPLACE INTO context_series VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [point.as_row() for point in points],
+        )
+        return len(points)
+
+    def upsert_news_items(self, items: Sequence[NewsItem]) -> int:
+        if not items:
+            return 0
+        self._con.executemany(
+            "INSERT OR REPLACE INTO news_items VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [item.as_row() for item in items],
+        )
+        return len(items)
+
     def start_ingest_run(
         self,
         *,
@@ -203,6 +250,70 @@ class Storage:
                 "first_ts": _as_utc(row[3]),
                 "last_ts": _as_utc(row[4]),
             }
+            for row in rows
+        ]
+
+    def context_coverage(self) -> list[dict[str, Any]]:
+        rows = self._con.execute(
+            """
+            SELECT category, series_id, COUNT(*) AS rows,
+                   MIN(observation_date) AS first_date, MAX(observation_date) AS last_date
+            FROM context_series
+            GROUP BY category, series_id
+            ORDER BY category, series_id
+            """
+        ).fetchall()
+        return [
+            {
+                "category": row[0],
+                "series_id": row[1],
+                "rows": row[2],
+                "first_date": row[3],
+                "last_date": row[4],
+            }
+            for row in rows
+        ]
+
+    def news_coverage(self) -> list[dict[str, Any]]:
+        rows = self._con.execute(
+            """
+            SELECT source, COUNT(*) AS rows, MIN(published_at) AS first_published,
+                   MAX(published_at) AS last_published
+            FROM news_items
+            GROUP BY source
+            ORDER BY source
+            """
+        ).fetchall()
+        return [
+            {
+                "source": row[0],
+                "rows": row[1],
+                "first_published": _as_utc(row[2]),
+                "last_published": _as_utc(row[3]),
+            }
+            for row in rows
+        ]
+
+    def read_context_series(self, series_id: str) -> list[ContextPoint]:
+        rows = self._con.execute(
+            """
+            SELECT series_id, category, observation_date, value, source, metadata, fetched_at
+            FROM context_series
+            WHERE series_id = ?
+            ORDER BY observation_date
+            """,
+            [series_id],
+        ).fetchall()
+        return [
+            ContextPoint(
+                series_id=row[0],
+                category=row[1],
+                observation_date=row[2],
+                value=row[3],
+                source=row[4],
+                metadata=row[5],
+                fetched_at=_as_utc(row[6]),
+            )
             for row in rows
         ]
 
@@ -269,7 +380,14 @@ class Storage:
     def export_parquet(self, directory: Path) -> list[Path]:
         directory.mkdir(parents=True, exist_ok=True)
         exports: list[Path] = []
-        for table in ("instruments", "candles", "ticker_snapshots", "ingest_runs"):
+        for table in (
+            "instruments",
+            "candles",
+            "ticker_snapshots",
+            "context_series",
+            "news_items",
+            "ingest_runs",
+        ):
             target = directory / f"{table}.parquet"
             escaped = str(target.resolve()).replace("'", "''")
             self._con.execute(

@@ -25,7 +25,7 @@ class DeltaClient:
         timeout_seconds: float = 20.0,
         max_retries: int = 4,
         pause_seconds: float = 0.15,
-        user_agent: str = "quant-desk/0.1.0",
+        user_agent: str = "quant-desk/0.2.0",
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")

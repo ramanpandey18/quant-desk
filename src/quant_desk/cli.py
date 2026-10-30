@@ -9,10 +9,13 @@ from pathlib import Path
 
 from quant_desk.config import Settings, load_universe
 from quant_desk.constants import SUPPORTED_RESOLUTIONS
+from quant_desk.context.client import ContextClient
+from quant_desk.context.config import load_context_config
+from quant_desk.context.ingest import ContextIngestor
 from quant_desk.http import DeltaClient
-from quant_desk.ingestion.delta import DeltaIngestor, IngestResult
+from quant_desk.ingestion.delta import DeltaIngestor
 from quant_desk.logging import configure_logging
-from quant_desk.models import utc_now
+from quant_desk.models import IngestResult, utc_now
 from quant_desk.quality import check_storage
 from quant_desk.storage import Storage
 
@@ -56,7 +59,7 @@ def _print_results(results: Sequence[IngestResult]) -> int:
         if result.status != "success":
             failures += 1
         print(
-            f"{result.status:7} {result.dataset:11} {result.symbol or '-':10} "
+            f"{result.status:7} {result.dataset:11} {result.symbol or '-':16} "
             f"{result.resolution or '-':4} {result.rows:8d} {result.error or ''}"
         )
     return failures
@@ -179,11 +182,70 @@ def _cmd_quality(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_context(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    context_path = Path(
+        getattr(args, "context_config", None) or settings.context_config_path
+    )
+    context_config = load_context_config(context_path)
+
+    if args.context_command == "coverage":
+        with Storage(settings.duckdb_path) as storage:
+            series = storage.context_coverage()
+            news = storage.news_coverage()
+        if not series and not news:
+            print("no context data")
+            return 0
+        if series:
+            print(f"{'CATEGORY':10} {'SERIES':32} {'ROWS':>6}  {'FIRST':10}  {'LAST':10}")
+            for row in series:
+                first = row["first_date"].isoformat() if row["first_date"] else "-"
+                last = row["last_date"].isoformat() if row["last_date"] else "-"
+                print(
+                    f"{row['category']:10} {row['series_id']:32} {row['rows']:6d}  "
+                    f"{first:10}  {last:10}"
+                )
+        if news:
+            print()
+            print(f"{'SOURCE':16} {'ITEMS':>6}  {'FIRST':19}  {'LAST':19}")
+            for row in news:
+                first = row["first_published"].strftime("%Y-%m-%d %H:%M:%S") if row["first_published"] else "-"
+                last = row["last_published"].strftime("%Y-%m-%d %H:%M:%S") if row["last_published"] else "-"
+                print(f"{row['source']:16} {row['rows']:6d}  {first:19}  {last:19}")
+        return 0
+
+    with ContextClient(
+        timeout_seconds=settings.context_timeout_seconds,
+        max_retries=settings.context_max_retries,
+        pause_seconds=settings.context_request_pause_seconds,
+        user_agent=settings.user_agent,
+    ) as client, Storage(settings.duckdb_path) as storage:
+        ingestor = ContextIngestor(client, storage, context_config)
+        if args.context_command == "all":
+            results = ingestor.ingest_all()
+        elif args.context_command == "fred":
+            results = ingestor.ingest_fred(args.series)
+        elif args.context_command == "defillama":
+            results = ingestor.ingest_defillama(args.protocols)
+        elif args.context_command == "sentiment":
+            results = ingestor.ingest_sentiment()
+        elif args.context_command == "news":
+            results = ingestor.ingest_rss(args.feeds)
+        else:
+            raise ValueError(f"unknown context command: {args.context_command}")
+    return 1 if _print_results(results) else 0
+
+
 def _add_common_overrides(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--config",
         default=argparse.SUPPRESS,
         help="path to universe YAML (default: configs/universe.yaml)",
+    )
+    parser.add_argument(
+        "--context-config",
+        default=argparse.SUPPRESS,
+        help="path to context YAML (default: configs/context.yaml)",
     )
     parser.add_argument("--data-dir", default=argparse.SUPPRESS, help="override data directory")
     parser.add_argument("--log-level", default=argparse.SUPPRESS, help="override log level")
@@ -198,6 +260,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         default="configs/universe.yaml",
         help="path to universe YAML (default: configs/universe.yaml)",
+    )
+    parser.add_argument(
+        "--context-config",
+        help="path to context YAML (default: configs/context.yaml)",
     )
     parser.add_argument("--data-dir", help="override data directory")
     parser.add_argument("--log-level", help="override log level")
@@ -257,6 +323,40 @@ def build_parser() -> argparse.ArgumentParser:
     quality.add_argument("--record", action="store_true", help="store issues in DuckDB")
     quality.add_argument("--strict", action="store_true", help="exit 1 when errors are found")
 
+    context = subparsers.add_parser(
+        "context",
+        help="ingest free macro, DeFi, sentiment, and news data",
+    )
+    _add_common_overrides(context)
+    context_sub = context.add_subparsers(dest="context_command", required=True)
+
+    context_all = context_sub.add_parser("all", help="ingest every configured context source")
+    _add_common_overrides(context_all)
+
+    context_fred = context_sub.add_parser("fred", help="ingest FRED macro series")
+    _add_common_overrides(context_fred)
+    context_fred.add_argument("--series", nargs="+", help="subset of FRED series IDs")
+
+    context_defi = context_sub.add_parser("defillama", help="ingest protocol TVL and fees")
+    _add_common_overrides(context_defi)
+    context_defi.add_argument("--protocols", nargs="+", help="subset of protocol slugs")
+
+    context_sentiment = context_sub.add_parser(
+        "sentiment",
+        help="ingest the Fear & Greed index",
+    )
+    _add_common_overrides(context_sentiment)
+
+    context_news = context_sub.add_parser("news", help="ingest RSS news headlines")
+    _add_common_overrides(context_news)
+    context_news.add_argument("--feeds", nargs="+", help="subset of RSS feed names")
+
+    context_coverage = context_sub.add_parser(
+        "coverage",
+        help="show context-series and news coverage",
+    )
+    _add_common_overrides(context_coverage)
+
     return parser
 
 
@@ -278,6 +378,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_backfill(args)
     if args.command == "quality":
         return _cmd_quality(args)
+    if args.command == "context":
+        return _cmd_context(args)
     parser.error(f"unknown command: {args.command}")
     return 2
 

@@ -4,7 +4,6 @@ import json
 import logging
 import math
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from quant_desk.config import Settings, UniverseConfig
@@ -12,6 +11,7 @@ from quant_desk.constants import RESOLUTION_SECONDS
 from quant_desk.http import DeltaClient
 from quant_desk.models import (
     Candle,
+    IngestResult,
     Instrument,
     TickerSnapshot,
     float_or_none,
@@ -22,16 +22,6 @@ from quant_desk.models import (
 from quant_desk.storage import Storage
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True, slots=True)
-class IngestResult:
-    dataset: str
-    symbol: str | None
-    resolution: str | None
-    rows: int
-    status: str
-    error: str | None = None
 
 
 def _finite_float(value: object, field: str) -> float:

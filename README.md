@@ -2,7 +2,8 @@
 
 Research and recommendation engine for Delta Exchange India perpetual futures.
 
-**Status:** Phase 0 — market-data foundation. No signals, no execution, no trading keys.
+**Status:** Phase 1 — market data + free context data. No signals, no execution,
+no trading keys.
 
 Quant Desk is a local research system. It collects public market data, validates it, and
 will later produce ranked, explainable trade recommendations for a small universe of
@@ -62,6 +63,13 @@ quant-desk --config configs/universe.yaml ingest instruments
 quant-desk --config configs/universe.yaml ingest tickers
 ```
 
+Ingest free macro, DeFi, sentiment, and news context:
+
+```bash
+quant-desk --context-config configs/context.yaml context all
+quant-desk context coverage
+```
+
 Run data-quality checks:
 
 ```bash
@@ -86,6 +94,12 @@ quant-desk --config configs/universe.yaml export
 | `quant-desk ingest candles` | Fetch one symbol and timeframe. |
 | `quant-desk backfill` | Backfill all configured symbols/timeframes. |
 | `quant-desk quality` | Detect gaps, duplicates, and invalid OHLCV. |
+| `quant-desk context all` | Ingest all configured context sources. |
+| `quant-desk context fred` | Ingest FRED macro series. |
+| `quant-desk context defillama` | Ingest protocol TVL and fees. |
+| `quant-desk context sentiment` | Ingest the Fear & Greed index. |
+| `quant-desk context news` | Ingest RSS headlines. |
+| `quant-desk context coverage` | Show context-series and news coverage. |
 | `quant-desk export` | Export tables to `data/parquet/`. |
 
 All timestamps are UTC. Use ISO dates such as `--start 2024-01-01` or
@@ -100,6 +114,8 @@ data/
     instruments.parquet
     candles.parquet
     ticker_snapshots.parquet
+    context_series.parquet
+    news_items.parquet
     ingest_runs.parquet
 ```
 
@@ -108,12 +124,29 @@ DuckDB tables:
 - `instruments` — product specs, contract value, fees, funding interval, launch time.
 - `candles` — normalized OHLCV keyed by venue, symbol, resolution, and timestamp.
 - `ticker_snapshots` — observed funding, open interest, mark/spot price, and turnover.
+- `context_series` — daily macro, DeFi, and sentiment series.
+- `news_items` — RSS headlines with source, publication time, and summary.
 - `ingest_runs` — audit log of every ingestion attempt.
 - `quality_issues` — optional recorded data-quality findings.
 
 Delta's candle endpoint returns the newest page first and caps a response at 4,000 bars.
 The collector paginates backwards until the requested start date is reached. This is
 required for multi-year 4h history.
+
+## Context sources
+
+All current context sources are free and require no API keys:
+
+- **FRED CSV** — dollar index, Treasury yields, real yields, breakevens, VIX, S&P 500,
+  credit spreads, WTI, CPI, and the Fed balance sheet.
+- **DeFiLlama** — daily TVL and fees for Aave and Uniswap.
+- **alternative.me** — daily Fear & Greed index history.
+- **RSS** — CoinDesk, Cointelegraph, and Decrypt headlines.
+
+Context is configured in [`configs/context.yaml`](configs/context.yaml). Add or remove
+series, protocols, and feeds there. `context_series` uses a stable `series_id` such as
+`fred:DGS10`, `defillama:aave:tvl`, or `fear_greed`, so new sources do not require schema
+changes.
 
 ## Coverage caveat
 
@@ -153,10 +186,11 @@ quant-desk --data-dir /tmp/quant-desk-smoke coverage
 
 ## Roadmap
 
-1. **Phase 0 — foundation:** scaffold, Delta ingestion, storage, quality checks. *(current)*
-2. **Phase 1 — context:** Coinalyze, DefiLlama, FRED, yfinance, Fear & Greed, news/RSS.
-3. **Phase 2 — features:** trend, volatility, funding, OI, basis, macro, and sentiment features.
-4. **Phase 3 — models:** baseline rules, walk-forward validation, calibrated probabilities.
-5. **Phase 4 — recommendations:** portfolio construction, risk limits, Telegram delivery.
-6. **Phase 5 — paper trading:** nightly 21:00 IST decisions, fill journal, evaluation.
-7. **Phase 6 — canary:** manual live execution with 5–10% of capital and hard kill switches.
+1. **Phase 0 — foundation:** scaffold, Delta ingestion, storage, quality checks. *(done)*
+2. **Phase 1 — context:** FRED, DeFiLlama, Fear & Greed, and RSS. *(current)*
+3. **Phase 1B — history and flow:** fallback candle history, Coinalyze funding/OI/liquidations.
+4. **Phase 2 — features:** trend, volatility, funding, OI, basis, macro, and sentiment features.
+5. **Phase 3 — models:** baseline rules, walk-forward validation, calibrated probabilities.
+6. **Phase 4 — recommendations:** portfolio construction, risk limits, Telegram delivery.
+7. **Phase 5 — paper trading:** nightly 21:00 IST decisions, fill journal, evaluation.
+8. **Phase 6 — canary:** manual live execution with 5–10% of capital and hard kill switches.

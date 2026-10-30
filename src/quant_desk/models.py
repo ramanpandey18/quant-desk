@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from quant_desk.constants import SOURCE, VENUE
 
@@ -26,6 +26,16 @@ def int_or_none(value: object) -> int | None:
     if value is None or value == "":
         return None
     return int(float(value))
+
+
+@dataclass(frozen=True, slots=True)
+class IngestResult:
+    dataset: str
+    symbol: str | None
+    resolution: str | None
+    rows: int
+    status: str
+    error: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,6 +141,50 @@ class TickerSnapshot:
             self.best_bid,
             self.best_ask,
             self.raw,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ContextPoint:
+    series_id: str
+    category: str
+    observation_date: date
+    value: float
+    source: str
+    metadata: str | None = None
+    fetched_at: datetime = field(default_factory=utc_now)
+
+    def as_row(self) -> tuple[object, ...]:
+        return (
+            self.series_id,
+            self.category,
+            self.observation_date,
+            self.value,
+            self.source,
+            self.metadata,
+            self.fetched_at,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class NewsItem:
+    item_id: str
+    source: str
+    title: str
+    link: str
+    published_at: datetime | None
+    summary: str | None
+    fetched_at: datetime = field(default_factory=utc_now)
+
+    def as_row(self) -> tuple[object, ...]:
+        return (
+            self.item_id,
+            self.source,
+            self.title,
+            self.link,
+            self.published_at,
+            self.summary,
+            self.fetched_at,
         )
 
 

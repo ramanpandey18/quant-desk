@@ -2,7 +2,7 @@ PYTHON ?= python3
 VENV ?= .venv
 BIN := $(VENV)/bin
 
-.PHONY: setup lint test backfill coverage export clean
+.PHONY: setup lint test backfill coverage context context-coverage export clean
 
 setup:
 	$(PYTHON) -m venv $(VENV)
@@ -20,6 +20,12 @@ backfill:
 
 coverage:
 	$(BIN)/quant-desk coverage
+
+context:
+	$(BIN)/quant-desk context all
+
+context-coverage:
+	$(BIN)/quant-desk context coverage
 
 export:
 	$(BIN)/quant-desk export

@@ -1,0 +1,50 @@
+fred:
+  - id: DTWEXBGS
+    name: Broad US dollar index
+    category: macro
+  - id: DGS10
+    name: US 10-year Treasury yield
+    category: macro
+  - id: DFII10
+    name: US 10-year real yield
+    category: macro
+  - id: T10YIE
+    name: US 10-year breakeven inflation
+    category: macro
+  - id: VIXCLS
+    name: CBOE volatility index
+    category: macro
+  - id: SP500
+    name: S&P 500 index
+    category: macro
+  - id: BAMLH0A0HYM2
+    name: US high-yield credit spread
+    category: macro
+  - id: DCOILWTICO
+    name: WTI crude oil spot
+    category: macro
+  - id: CPIAUCSL
+    name: US consumer price index
+    category: macro
+  - id: WALCL
+    name: Federal Reserve total assets
+    category: macro
+
+defillama:
+  - slug: aave
+    asset: AAVE
+    metrics: [tvl, fees]
+  - slug: uniswap
+    asset: UNI
+    metrics: [tvl, fees]
+
+rss:
+  - name: CoinDesk
+    url: https://www.coindesk.com/arc/outboundfeeds/rss/
+  - name: Cointelegraph
+    url: https://cointelegraph.com/rss
+  - name: Decrypt
+    url: https://decrypt.co/feed
+
+fear_greed:
+  enabled: true
