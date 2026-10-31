@@ -3,16 +3,19 @@ from __future__ import annotations
 import json
 import logging
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
+from typing import TypeVar
 
 from quant_desk.config import Settings, UniverseConfig
 from quant_desk.constants import RESOLUTION_SECONDS
 from quant_desk.http import DeltaClient
 from quant_desk.models import (
     Candle,
+    FundingRate,
     IngestResult,
     Instrument,
+    OpenInterest,
     TickerSnapshot,
     float_or_none,
     int_or_none,
@@ -22,6 +25,8 @@ from quant_desk.models import (
 from quant_desk.storage import Storage
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 
 def _finite_float(value: object, field: str) -> float:
@@ -79,6 +84,85 @@ def normalize_candles(
     return sorted(deduped.values(), key=lambda candle: candle.ts)
 
 
+def normalize_funding_rate(
+    symbol: str,
+    resolution: str,
+    row: dict[str, object],
+) -> FundingRate:
+    if resolution not in RESOLUTION_SECONDS:
+        raise ValueError(f"unsupported resolution: {resolution}")
+
+    return FundingRate(
+        symbol=symbol,
+        resolution=resolution,
+        ts=datetime.fromtimestamp(int(row["time"]), tz=UTC),
+        funding_rate=_finite_float(row["close"], "funding_rate"),
+    )
+
+
+def normalize_funding_rates(
+    symbol: str,
+    resolution: str,
+    rows: Iterable[dict[str, object]],
+) -> list[FundingRate]:
+    deduped: dict[datetime, FundingRate] = {}
+    for row in rows:
+        try:
+            rate = normalize_funding_rate(symbol, resolution, row)
+        except (KeyError, TypeError, ValueError) as exc:
+            logger.warning("skipping invalid %s %s funding rate: %s", symbol, resolution, exc)
+            continue
+        deduped[rate.ts] = rate
+    return sorted(deduped.values(), key=lambda rate: rate.ts)
+
+
+def normalize_open_interest(
+    symbol: str,
+    resolution: str,
+    row: dict[str, object],
+) -> OpenInterest:
+    if resolution not in RESOLUTION_SECONDS:
+        raise ValueError(f"unsupported resolution: {resolution}")
+
+    open_ = _finite_float(row["open"], "open")
+    high = _finite_float(row["high"], "high")
+    low = _finite_float(row["low"], "low")
+    close = _finite_float(row["close"], "close")
+
+    if min(open_, high, low, close) < 0:
+        raise ValueError("open interest must be non-negative")
+    if high < max(open_, close, low) - 1e-9:
+        raise ValueError("high is below open/close/low")
+    if low > min(open_, close, high) + 1e-9:
+        raise ValueError("low is above open/close/high")
+
+    return OpenInterest(
+        symbol=symbol,
+        resolution=resolution,
+        ts=datetime.fromtimestamp(int(row["time"]), tz=UTC),
+        open=open_,
+        high=high,
+        low=low,
+        close=close,
+    )
+
+
+def normalize_open_interest_rows(
+    symbol: str,
+    resolution: str,
+    rows: Iterable[dict[str, object]],
+) -> list[OpenInterest]:
+    deduped: dict[datetime, OpenInterest] = {}
+    for row in rows:
+        try:
+            point = normalize_open_interest(symbol, resolution, row)
+        except (KeyError, TypeError, ValueError) as exc:
+            logger.warning("skipping invalid %s %s open interest: %s", symbol, resolution, exc)
+            continue
+        deduped[point.ts] = point
+    return sorted(deduped.values(), key=lambda point: point.ts)
+
+
 def normalize_instrument(product: dict[str, object]) -> Instrument:
     underlying = product.get("underlying_asset")
     quoting = product.get("quoting_asset")
@@ -131,39 +215,45 @@ def _optional_str(value: object) -> str | None:
     return str(value)
 
 
-def fetch_candles_paginated(
+def _fetch_paginated(
     client: DeltaClient,
     *,
     symbol: str,
+    request_symbol: str | None = None,
     resolution: str,
     start: datetime,
     end: datetime,
-    page_limit: int = 4000,
-    max_pages: int = 1000,
-) -> list[Candle]:
-    """Fetch candles backwards because Delta returns the newest page first."""
+    page_limit: int,
+    max_pages: int,
+    normalize: Callable[[str, str, Iterable[dict[str, object]]], list[T]],
+    get_ts: Callable[[T], datetime],
+) -> list[T]:
+    """Fetch history backwards because Delta returns the newest page first."""
     if start >= end:
         raise ValueError("start must be before end")
     if page_limit <= 0:
         raise ValueError("page_limit must be positive")
 
+    api_symbol = request_symbol or symbol
     start_epoch = int(start.timestamp())
     cursor_end = int(end.timestamp())
-    collected: dict[datetime, Candle] = {}
+    collected: dict[datetime, T] = {}
 
     for page in range(max_pages):
-        rows = client.get_candles(symbol, resolution, start_epoch, cursor_end)
+        rows = client.get_candles(api_symbol, resolution, start_epoch, cursor_end)
         if not rows:
             break
 
-        page_candles = normalize_candles(symbol, resolution, rows)
-        if not page_candles:
+        page_items = normalize(symbol, resolution, rows)
+        if not page_items:
             break
 
-        for candle in page_candles:
-            collected[candle.ts] = candle
+        for item in page_items:
+            collected[get_ts(item)] = item
 
-        oldest_epoch = int(page_candles[0].ts.timestamp())
+        page_items = sorted(page_items, key=get_ts)
+        oldest = get_ts(page_items[0])
+        oldest_epoch = int(oldest.timestamp())
         if oldest_epoch <= start_epoch or len(rows) < page_limit:
             break
 
@@ -177,13 +267,84 @@ def fetch_candles_paginated(
             page + 1,
             symbol,
             resolution,
-            page_candles[0].ts.isoformat(),
+            oldest.isoformat(),
             len(collected),
         )
     else:
         logger.warning("hit max_pages=%d for %s %s", max_pages, symbol, resolution)
 
-    return sorted(collected.values(), key=lambda candle: candle.ts)
+    return sorted(collected.values(), key=get_ts)
+
+
+def fetch_candles_paginated(
+    client: DeltaClient,
+    *,
+    symbol: str,
+    resolution: str,
+    start: datetime,
+    end: datetime,
+    page_limit: int = 4000,
+    max_pages: int = 1000,
+) -> list[Candle]:
+    return _fetch_paginated(
+        client,
+        symbol=symbol,
+        resolution=resolution,
+        start=start,
+        end=end,
+        page_limit=page_limit,
+        max_pages=max_pages,
+        normalize=normalize_candles,
+        get_ts=lambda candle: candle.ts,
+    )
+
+
+def fetch_funding_history_paginated(
+    client: DeltaClient,
+    *,
+    symbol: str,
+    resolution: str,
+    start: datetime,
+    end: datetime,
+    page_limit: int = 4000,
+    max_pages: int = 1000,
+) -> list[FundingRate]:
+    return _fetch_paginated(
+        client,
+        symbol=symbol,
+        request_symbol=f"FUNDING:{symbol}",
+        resolution=resolution,
+        start=start,
+        end=end,
+        page_limit=page_limit,
+        max_pages=max_pages,
+        normalize=normalize_funding_rates,
+        get_ts=lambda rate: rate.ts,
+    )
+
+
+def fetch_open_interest_history_paginated(
+    client: DeltaClient,
+    *,
+    symbol: str,
+    resolution: str,
+    start: datetime,
+    end: datetime,
+    page_limit: int = 4000,
+    max_pages: int = 1000,
+) -> list[OpenInterest]:
+    return _fetch_paginated(
+        client,
+        symbol=symbol,
+        request_symbol=f"OI:{symbol}",
+        resolution=resolution,
+        start=start,
+        end=end,
+        page_limit=page_limit,
+        max_pages=max_pages,
+        normalize=normalize_open_interest_rows,
+        get_ts=lambda point: point.ts,
+    )
 
 
 class DeltaIngestor:
@@ -279,6 +440,72 @@ class DeltaIngestor:
             logger.exception("candle ingestion failed for %s %s", symbol, resolution)
             return IngestResult("candles", symbol, resolution, 0, "failed", str(exc))
 
+    def ingest_funding(
+        self,
+        *,
+        symbol: str,
+        resolution: str,
+        start: datetime,
+        end: datetime,
+    ) -> IngestResult:
+        run_id = self.storage.start_ingest_run(
+            dataset="funding",
+            symbol=symbol,
+            resolution=resolution,
+            start_ts=start,
+            end_ts=end,
+        )
+        try:
+            rates = fetch_funding_history_paginated(
+                self.client,
+                symbol=symbol,
+                resolution=resolution,
+                start=start,
+                end=end,
+                page_limit=self.settings.delta_page_limit,
+            )
+            written = self.storage.upsert_funding_rates(rates)
+            self.storage.finish_ingest_run(run_id, rows_written=written, status="success")
+            logger.info("%s %s: %d funding rates", symbol, resolution, written)
+            return IngestResult("funding", symbol, resolution, written, "success")
+        except Exception as exc:
+            self.storage.finish_ingest_run(run_id, rows_written=0, status="failed", error=str(exc))
+            logger.exception("funding ingestion failed for %s %s", symbol, resolution)
+            return IngestResult("funding", symbol, resolution, 0, "failed", str(exc))
+
+    def ingest_open_interest(
+        self,
+        *,
+        symbol: str,
+        resolution: str,
+        start: datetime,
+        end: datetime,
+    ) -> IngestResult:
+        run_id = self.storage.start_ingest_run(
+            dataset="open_interest",
+            symbol=symbol,
+            resolution=resolution,
+            start_ts=start,
+            end_ts=end,
+        )
+        try:
+            points = fetch_open_interest_history_paginated(
+                self.client,
+                symbol=symbol,
+                resolution=resolution,
+                start=start,
+                end=end,
+                page_limit=self.settings.delta_page_limit,
+            )
+            written = self.storage.upsert_open_interest(points)
+            self.storage.finish_ingest_run(run_id, rows_written=written, status="success")
+            logger.info("%s %s: %d open interest points", symbol, resolution, written)
+            return IngestResult("open_interest", symbol, resolution, written, "success")
+        except Exception as exc:
+            self.storage.finish_ingest_run(run_id, rows_written=0, status="failed", error=str(exc))
+            logger.exception("open interest ingestion failed for %s %s", symbol, resolution)
+            return IngestResult("open_interest", symbol, resolution, 0, "failed", str(exc))
+
     def backfill(
         self,
         *,
@@ -304,6 +531,50 @@ class DeltaIngestor:
                         end=end,
                     )
                 )
+        return results
+
+    def backfill_derivatives(
+        self,
+        *,
+        start: datetime,
+        end: datetime,
+        symbols: Sequence[str] | None = None,
+        resolutions: Sequence[str] | None = None,
+        categories: Sequence[str] | None = None,
+    ) -> list[IngestResult]:
+        selected_symbols = self.resolve_symbols(symbols)
+        selected_resolutions = list(resolutions or self.universe.timeframes)
+        selected_categories = list(categories or ("funding", "open-interest"))
+
+        unknown_resolutions = sorted(set(selected_resolutions) - RESOLUTION_SECONDS.keys())
+        if unknown_resolutions:
+            raise ValueError(f"unsupported resolutions: {unknown_resolutions}")
+        unknown_categories = sorted(set(selected_categories) - {"funding", "open-interest"})
+        if unknown_categories:
+            raise ValueError(f"unsupported derivative categories: {unknown_categories}")
+
+        results: list[IngestResult] = []
+        for symbol in selected_symbols:
+            for resolution in selected_resolutions:
+                for category in selected_categories:
+                    if category == "funding":
+                        results.append(
+                            self.ingest_funding(
+                                symbol=symbol,
+                                resolution=resolution,
+                                start=start,
+                                end=end,
+                            )
+                        )
+                    else:
+                        results.append(
+                            self.ingest_open_interest(
+                                symbol=symbol,
+                                resolution=resolution,
+                                start=start,
+                                end=end,
+                            )
+                        )
         return results
 
     def resolve_symbols(self, symbols: Sequence[str] | None) -> list[str]:

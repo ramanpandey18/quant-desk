@@ -6,8 +6,11 @@ import pytest
 
 from quant_desk.ingestion.delta import (
     fetch_candles_paginated,
+    fetch_funding_history_paginated,
     normalize_candle,
+    normalize_funding_rate,
     normalize_instrument,
+    normalize_open_interest,
     normalize_ticker,
 )
 
@@ -78,6 +81,88 @@ def test_fetch_candles_paginates_backwards() -> None:
     assert candles[-1].ts == start + timedelta(days=9)
     assert len(client.calls) >= 4
     assert all(call[0] == int(start.timestamp()) for call in client.calls)
+
+
+def test_normalize_funding_rate_allows_negative() -> None:
+    ts = datetime(2026, 1, 1, tzinfo=UTC)
+    rate = normalize_funding_rate(
+        "BTCUSD",
+        "4h",
+        {
+            "time": int(ts.timestamp()),
+            "open": -0.0045,
+            "high": -0.0045,
+            "low": -0.0045,
+            "close": -0.0045,
+            "volume": None,
+        },
+    )
+    assert rate.funding_rate == -0.0045
+    assert rate.ts == ts
+
+
+def test_normalize_open_interest() -> None:
+    ts = datetime(2026, 1, 1, tzinfo=UTC)
+    point = normalize_open_interest(
+        "BTCUSD",
+        "4h",
+        {
+            "time": int(ts.timestamp()),
+            "open": 800.0,
+            "high": 900.0,
+            "low": 750.0,
+            "close": 875.0,
+            "volume": None,
+        },
+    )
+    assert point.close == 875.0
+    assert point.high == 900.0
+
+
+def test_normalize_open_interest_rejects_negative() -> None:
+    with pytest.raises(ValueError, match="non-negative"):
+        normalize_open_interest(
+            "BTCUSD",
+            "4h",
+            {
+                "time": 0,
+                "open": -1.0,
+                "high": 1.0,
+                "low": -1.0,
+                "close": 1.0,
+                "volume": None,
+            },
+        )
+
+
+def test_fetch_funding_history_paginates_backwards() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    rows = [
+        {
+            "time": int((start + timedelta(hours=4 * index)).timestamp()),
+            "open": 0.01,
+            "high": 0.01,
+            "low": 0.01,
+            "close": 0.01,
+            "volume": None,
+        }
+        for index in range(10)
+    ]
+    client = FakeCandleClient(rows, page_limit=3)
+
+    rates = fetch_funding_history_paginated(
+        client,  # type: ignore[arg-type]
+        symbol="BTCUSD",
+        resolution="4h",
+        start=start,
+        end=start + timedelta(hours=40),
+        page_limit=3,
+    )
+
+    assert len(rates) == 10
+    assert rates[0].ts == start
+    assert rates[0].symbol == "BTCUSD"
+    assert len(client.calls) >= 4
 
 
 def test_normalize_instrument() -> None:

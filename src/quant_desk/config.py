@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     delta_request_pause_seconds: float = 0.15
     delta_page_limit: int = 4000
     context_config_path: Path = Path("configs/context.yaml")
+    fallback_config_path: Path = Path("configs/fallback.yaml")
     context_timeout_seconds: float = 30.0
     context_max_retries: int = 3
     context_request_pause_seconds: float = 0.2
@@ -108,3 +109,39 @@ def load_universe(path: Path | str) -> UniverseConfig:
     if not isinstance(payload, dict):
         raise ValueError(f"universe file must contain a mapping: {path}")
     return UniverseConfig.model_validate(payload)
+
+
+class FallbackSymbolConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: str
+    yahoo: str
+    asset: str
+    note: str = ""
+
+
+class FallbackConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: str = "yahoo"
+    symbols: list[FallbackSymbolConfig]
+
+    @field_validator("symbols")
+    @classmethod
+    def _unique_symbols(cls, value: list[FallbackSymbolConfig]) -> list[FallbackSymbolConfig]:
+        names = [item.symbol for item in value]
+        if len(names) != len(set(names)):
+            raise ValueError("fallback config contains duplicate symbols")
+        return value
+
+    @property
+    def symbol_names(self) -> list[str]:
+        return [item.symbol for item in self.symbols]
+
+
+def load_fallback_config(path: Path | str) -> FallbackConfig:
+    with Path(path).open("r", encoding="utf-8") as handle:
+        payload = yaml.safe_load(handle)
+    if not isinstance(payload, dict):
+        raise ValueError(f"fallback config must contain a mapping: {path}")
+    return FallbackConfig.model_validate(payload)

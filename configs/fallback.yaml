@@ -1,0 +1,14 @@
+source: yahoo
+symbols:
+  - symbol: XAUTUSD
+    yahoo: XAUT-USD
+    asset: XAUT
+    note: Yahoo Tether Gold quote; used only where Delta history is short.
+  - symbol: XMRUSD
+    yahoo: XMR-USD
+    asset: XMR
+    note: Yahoo Monero quote; thin market, keep strict sizing.
+  - symbol: ZECUSD
+    yahoo: ZEC-USD
+    asset: ZEC
+    note: Yahoo Zcash quote; used only before the Delta listing.

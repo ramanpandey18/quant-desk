@@ -7,13 +7,14 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from quant_desk.config import Settings, load_universe
+from quant_desk.config import Settings, load_fallback_config, load_universe
 from quant_desk.constants import SUPPORTED_RESOLUTIONS
 from quant_desk.context.client import ContextClient
 from quant_desk.context.config import load_context_config
 from quant_desk.context.ingest import ContextIngestor
 from quant_desk.http import DeltaClient
 from quant_desk.ingestion.delta import DeltaIngestor
+from quant_desk.ingestion.yahoo import YahooIngestor
 from quant_desk.logging import configure_logging
 from quant_desk.models import IngestResult, utc_now
 from quant_desk.quality import check_storage
@@ -72,18 +73,39 @@ def _cmd_init_db(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_coverage_rows(rows: Sequence[dict[str, object]]) -> None:
+    if not rows:
+        print("  no data")
+        return
+    print(f"{'VENUE':12} {'SYMBOL':10} {'RES':4} {'ROWS':>8}  {'FIRST':19}  {'LAST':19}")
+    for row in rows:
+        first_ts = row["first_ts"]
+        last_ts = row["last_ts"]
+        first = first_ts.strftime("%Y-%m-%d %H:%M:%S") if isinstance(first_ts, datetime) else "-"
+        last = last_ts.strftime("%Y-%m-%d %H:%M:%S") if isinstance(last_ts, datetime) else "-"
+        print(
+            f"{row['venue']:12} {row['symbol']:10} {row['resolution']:4} "
+            f"{row['rows']:8d}  {first:19}  {last:19}"
+        )
+
+
 def _cmd_coverage(args: argparse.Namespace) -> int:
     settings = _settings_from_args(args)
     with Storage(settings.duckdb_path) as storage:
-        rows = storage.coverage()
-    if not rows:
-        print("no candle data")
+        candles = storage.coverage()
+        funding = storage.funding_coverage()
+        open_interest = storage.open_interest_coverage()
+    if not candles and not funding and not open_interest:
+        print("no market data")
         return 0
-    print(f"{'SYMBOL':10} {'RES':4} {'ROWS':>8}  {'FIRST':19}  {'LAST':19}")
-    for row in rows:
-        first = row["first_ts"].strftime("%Y-%m-%d %H:%M:%S") if row["first_ts"] else "-"
-        last = row["last_ts"].strftime("%Y-%m-%d %H:%M:%S") if row["last_ts"] else "-"
-        print(f"{row['symbol']:10} {row['resolution']:4} {row['rows']:8d}  {first:19}  {last:19}")
+    for title, rows in (
+        ("CANDLES", candles),
+        ("FUNDING RATES", funding),
+        ("OPEN INTEREST", open_interest),
+    ):
+        print(title)
+        _print_coverage_rows(rows)
+        print()
     return 0
 
 
@@ -158,13 +180,49 @@ def _cmd_backfill(args: argparse.Namespace) -> int:
     return 1 if _print_results(results) else 0
 
 
-def _cmd_quality(args: argparse.Namespace) -> int:
+def _cmd_derivatives(args: argparse.Namespace) -> int:
     settings = _settings_from_args(args)
     universe = load_universe(args.config)
-    symbols = args.symbols or universe.symbol_names
+    start_dt, end_dt = resolve_window(start=args.start, end=args.end, years=args.years)
+    with DeltaClient(
+        settings.delta_base_url,
+        timeout_seconds=settings.delta_timeout_seconds,
+        max_retries=settings.delta_max_retries,
+        pause_seconds=settings.delta_request_pause_seconds,
+        user_agent=settings.user_agent,
+    ) as client, Storage(settings.duckdb_path) as storage:
+        ingestor = DeltaIngestor(client, storage, universe, settings)
+        results = ingestor.backfill_derivatives(
+            start=start_dt,
+            end=end_dt,
+            symbols=args.symbols,
+            resolutions=args.resolutions,
+            categories=args.categories,
+        )
+    print(f"window: {start_dt.isoformat()} -> {end_dt.isoformat()}")
+    return 1 if _print_results(results) else 0
+
+
+def _cmd_quality(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    universe = load_universe(Path(args.config))
+    if args.symbols:
+        symbols = args.symbols
+    elif args.venue == "yahoo":
+        fallback_path = Path(
+            getattr(args, "fallback_config", None) or settings.fallback_config_path
+        )
+        symbols = load_fallback_config(fallback_path).symbol_names
+    else:
+        symbols = universe.symbol_names
     resolutions = args.resolutions or universe.timeframes
     with Storage(settings.duckdb_path) as storage:
-        issues = check_storage(storage, symbols=symbols, resolutions=resolutions)
+        issues = check_storage(
+            storage,
+            symbols=symbols,
+            resolutions=resolutions,
+            venue=args.venue,
+        )
         if args.record:
             storage.record_quality_issues(issues)
 
@@ -180,6 +238,30 @@ def _cmd_quality(args: argparse.Namespace) -> int:
     if args.strict and errors:
         return 1
     return 0
+
+
+def _cmd_fallback(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    fallback_path = Path(
+        getattr(args, "fallback_config", None) or settings.fallback_config_path
+    )
+    fallback_config = load_fallback_config(fallback_path)
+    start_dt, end_dt = resolve_window(start=args.start, end=args.end, years=args.years)
+    with ContextClient(
+        timeout_seconds=settings.context_timeout_seconds,
+        max_retries=settings.context_max_retries,
+        pause_seconds=settings.context_request_pause_seconds,
+        user_agent=settings.user_agent,
+    ) as client, Storage(settings.duckdb_path) as storage:
+        ingestor = YahooIngestor(client, storage, fallback_config)
+        results = ingestor.backfill(
+            start=start_dt,
+            end=end_dt,
+            symbols=args.symbols,
+            resolutions=args.resolutions,
+        )
+    print(f"window: {start_dt.isoformat()} -> {end_dt.isoformat()}")
+    return 1 if _print_results(results) else 0
 
 
 def _cmd_context(args: argparse.Namespace) -> int:
@@ -247,6 +329,11 @@ def _add_common_overrides(parser: argparse.ArgumentParser) -> None:
         default=argparse.SUPPRESS,
         help="path to context YAML (default: configs/context.yaml)",
     )
+    parser.add_argument(
+        "--fallback-config",
+        default=argparse.SUPPRESS,
+        help="path to fallback YAML (default: configs/fallback.yaml)",
+    )
     parser.add_argument("--data-dir", default=argparse.SUPPRESS, help="override data directory")
     parser.add_argument("--log-level", default=argparse.SUPPRESS, help="override log level")
 
@@ -264,6 +351,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--context-config",
         help="path to context YAML (default: configs/context.yaml)",
+    )
+    parser.add_argument(
+        "--fallback-config",
+        help="path to fallback YAML (default: configs/fallback.yaml)",
     )
     parser.add_argument("--data-dir", help="override data directory")
     parser.add_argument("--log-level", help="override log level")
@@ -311,6 +402,33 @@ def build_parser() -> argparse.ArgumentParser:
     backfill.add_argument("--end", help="UTC ISO date/time (default: now)")
     backfill.add_argument("--years", type=float, default=3.0, help="window size if --start is omitted")
 
+    derivatives = subparsers.add_parser(
+        "derivatives",
+        help="backfill Delta funding-rate and open-interest history",
+    )
+    _add_common_overrides(derivatives)
+    derivatives.add_argument("--symbols", nargs="+", help="subset of universe symbols")
+    derivatives.add_argument(
+        "--resolutions",
+        nargs="+",
+        choices=sorted(SUPPORTED_RESOLUTIONS),
+        help="subset of timeframes",
+    )
+    derivatives.add_argument(
+        "--categories",
+        nargs="+",
+        choices=["funding", "open-interest"],
+        help="subset of derivative metrics (default: both)",
+    )
+    derivatives.add_argument("--start", help="UTC ISO date/time")
+    derivatives.add_argument("--end", help="UTC ISO date/time (default: now)")
+    derivatives.add_argument(
+        "--years",
+        type=float,
+        default=3.0,
+        help="window size if --start is omitted",
+    )
+
     quality = subparsers.add_parser("quality", help="run candle data-quality checks")
     _add_common_overrides(quality)
     quality.add_argument("--symbols", nargs="+", help="subset of universe symbols")
@@ -320,8 +438,29 @@ def build_parser() -> argparse.ArgumentParser:
         choices=sorted(SUPPORTED_RESOLUTIONS),
         help="subset of timeframes",
     )
+    quality.add_argument(
+        "--venue",
+        default="delta_india",
+        help="venue to check (default: delta_india; use yahoo for fallback data)",
+    )
     quality.add_argument("--record", action="store_true", help="store issues in DuckDB")
     quality.add_argument("--strict", action="store_true", help="exit 1 when errors are found")
+
+    fallback = subparsers.add_parser(
+        "fallback",
+        help="backfill short histories from Yahoo Finance",
+    )
+    _add_common_overrides(fallback)
+    fallback.add_argument("--symbols", nargs="+", help="subset of fallback symbols")
+    fallback.add_argument(
+        "--resolutions",
+        nargs="+",
+        choices=sorted(SUPPORTED_RESOLUTIONS),
+        help="subset of timeframes",
+    )
+    fallback.add_argument("--start", help="UTC ISO date/time")
+    fallback.add_argument("--end", help="UTC ISO date/time (default: now)")
+    fallback.add_argument("--years", type=float, default=2.0, help="window size if --start is omitted")
 
     context = subparsers.add_parser(
         "context",
@@ -376,8 +515,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_ingest(args)
     if args.command == "backfill":
         return _cmd_backfill(args)
+    if args.command == "derivatives":
+        return _cmd_derivatives(args)
     if args.command == "quality":
         return _cmd_quality(args)
+    if args.command == "fallback":
+        return _cmd_fallback(args)
     if args.command == "context":
         return _cmd_context(args)
     parser.error(f"unknown command: {args.command}")

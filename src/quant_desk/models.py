@@ -145,6 +145,56 @@ class TickerSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class FundingRate:
+    symbol: str
+    resolution: str
+    ts: datetime
+    funding_rate: float
+    venue: str = VENUE
+    source: str = SOURCE
+    ingested_at: datetime = field(default_factory=utc_now)
+
+    def as_row(self) -> tuple[object, ...]:
+        return (
+            self.venue,
+            self.symbol,
+            self.resolution,
+            self.ts,
+            self.funding_rate,
+            self.source,
+            self.ingested_at,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class OpenInterest:
+    symbol: str
+    resolution: str
+    ts: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+    venue: str = VENUE
+    source: str = SOURCE
+    ingested_at: datetime = field(default_factory=utc_now)
+
+    def as_row(self) -> tuple[object, ...]:
+        return (
+            self.venue,
+            self.symbol,
+            self.resolution,
+            self.ts,
+            self.open,
+            self.high,
+            self.low,
+            self.close,
+            self.source,
+            self.ingested_at,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ContextPoint:
     series_id: str
     category: str

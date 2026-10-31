@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from datetime import timedelta
 from itertools import pairwise
 
-from quant_desk.constants import RESOLUTION_SECONDS
+from quant_desk.constants import RESOLUTION_SECONDS, VENUE
 from quant_desk.models import Candle, QualityIssue
 from quant_desk.storage import Storage
 
@@ -150,11 +150,12 @@ def check_storage(
     *,
     symbols: Sequence[str],
     resolutions: Sequence[str],
+    venue: str = VENUE,
 ) -> list[QualityIssue]:
     issues: list[QualityIssue] = []
     for symbol in symbols:
         for resolution in resolutions:
-            candles = storage.read_candles(symbol, resolution)
+            candles = storage.read_candles(symbol, resolution, venue=venue)
             if not candles:
                 issues.append(
                     QualityIssue(

@@ -12,8 +12,10 @@ import duckdb
 from quant_desk.models import (
     Candle,
     ContextPoint,
+    FundingRate,
     Instrument,
     NewsItem,
+    OpenInterest,
     QualityIssue,
     TickerSnapshot,
     utc_now,
@@ -62,6 +64,31 @@ CREATE TABLE IF NOT EXISTS candles (
     low DOUBLE NOT NULL,
     close DOUBLE NOT NULL,
     volume DOUBLE NOT NULL,
+    source VARCHAR NOT NULL,
+    ingested_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (venue, symbol, resolution, ts)
+);
+
+CREATE TABLE IF NOT EXISTS funding_rates (
+    venue VARCHAR NOT NULL,
+    symbol VARCHAR NOT NULL,
+    resolution VARCHAR NOT NULL,
+    ts TIMESTAMP NOT NULL,
+    funding_rate DOUBLE NOT NULL,
+    source VARCHAR NOT NULL,
+    ingested_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (venue, symbol, resolution, ts)
+);
+
+CREATE TABLE IF NOT EXISTS open_interest (
+    venue VARCHAR NOT NULL,
+    symbol VARCHAR NOT NULL,
+    resolution VARCHAR NOT NULL,
+    ts TIMESTAMP NOT NULL,
+    open DOUBLE NOT NULL,
+    high DOUBLE NOT NULL,
+    low DOUBLE NOT NULL,
+    close DOUBLE NOT NULL,
     source VARCHAR NOT NULL,
     ingested_at TIMESTAMP NOT NULL,
     PRIMARY KEY (venue, symbol, resolution, ts)
@@ -159,6 +186,24 @@ class Storage:
         )
         return len(candles)
 
+    def upsert_funding_rates(self, rates: Sequence[FundingRate]) -> int:
+        if not rates:
+            return 0
+        self._con.executemany(
+            "INSERT OR REPLACE INTO funding_rates VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [rate.as_row() for rate in rates],
+        )
+        return len(rates)
+
+    def upsert_open_interest(self, points: Sequence[OpenInterest]) -> int:
+        if not points:
+            return 0
+        self._con.executemany(
+            "INSERT OR REPLACE INTO open_interest VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [point.as_row() for point in points],
+        )
+        return len(points)
+
     def upsert_instruments(self, instruments: Sequence[Instrument]) -> int:
         if not instruments:
             return 0
@@ -236,22 +281,59 @@ class Storage:
     def coverage(self) -> list[dict[str, Any]]:
         rows = self._con.execute(
             """
-            SELECT symbol, resolution, COUNT(*) AS rows, MIN(ts) AS first_ts, MAX(ts) AS last_ts
+            SELECT venue, symbol, resolution, COUNT(*) AS rows,
+                   MIN(ts) AS first_ts, MAX(ts) AS last_ts
             FROM candles
-            GROUP BY symbol, resolution
-            ORDER BY symbol, resolution
+            GROUP BY venue, symbol, resolution
+            ORDER BY venue, symbol, resolution
             """
         ).fetchall()
         return [
             {
-                "symbol": row[0],
-                "resolution": row[1],
-                "rows": row[2],
-                "first_ts": _as_utc(row[3]),
-                "last_ts": _as_utc(row[4]),
+                "venue": row[0],
+                "symbol": row[1],
+                "resolution": row[2],
+                "rows": row[3],
+                "first_ts": _as_utc(row[4]),
+                "last_ts": _as_utc(row[5]),
             }
             for row in rows
         ]
+
+    def funding_coverage(self) -> list[dict[str, Any]]:
+        rows = self._con.execute(
+            """
+            SELECT venue, symbol, resolution, COUNT(*) AS rows,
+                   MIN(ts) AS first_ts, MAX(ts) AS last_ts
+            FROM funding_rates
+            GROUP BY venue, symbol, resolution
+            ORDER BY venue, symbol, resolution
+            """
+        ).fetchall()
+        return [self._coverage_row(row) for row in rows]
+
+    def open_interest_coverage(self) -> list[dict[str, Any]]:
+        rows = self._con.execute(
+            """
+            SELECT venue, symbol, resolution, COUNT(*) AS rows,
+                   MIN(ts) AS first_ts, MAX(ts) AS last_ts
+            FROM open_interest
+            GROUP BY venue, symbol, resolution
+            ORDER BY venue, symbol, resolution
+            """
+        ).fetchall()
+        return [self._coverage_row(row) for row in rows]
+
+    @staticmethod
+    def _coverage_row(row: Sequence[Any]) -> dict[str, Any]:
+        return {
+            "venue": row[0],
+            "symbol": row[1],
+            "resolution": row[2],
+            "rows": row[3],
+            "first_ts": _as_utc(row[4]),
+            "last_ts": _as_utc(row[5]),
+        }
 
     def context_coverage(self) -> list[dict[str, Any]]:
         rows = self._con.execute(
@@ -317,17 +399,25 @@ class Storage:
             for row in rows
         ]
 
-    def read_candles(self, symbol: str, resolution: str) -> list[Candle]:
-        rows = self._con.execute(
-            """
+    def read_candles(
+        self,
+        symbol: str,
+        resolution: str,
+        *,
+        venue: str | None = None,
+    ) -> list[Candle]:
+        query = """
             SELECT venue, symbol, resolution, ts, open, high, low, close, volume,
                    source, ingested_at
             FROM candles
             WHERE symbol = ? AND resolution = ?
-            ORDER BY ts
-            """,
-            [symbol, resolution],
-        ).fetchall()
+        """
+        params: list[object] = [symbol, resolution]
+        if venue is not None:
+            query += " AND venue = ?"
+            params.append(venue)
+        query += " ORDER BY ts"
+        rows = self._con.execute(query, params).fetchall()
         return [
             Candle(
                 venue=row[0],
@@ -341,6 +431,71 @@ class Storage:
                 volume=row[8],
                 source=row[9],
                 ingested_at=_as_utc(row[10]),
+            )
+            for row in rows
+        ]
+
+    def read_funding_rates(
+        self,
+        symbol: str,
+        resolution: str,
+        *,
+        venue: str | None = None,
+    ) -> list[FundingRate]:
+        query = """
+            SELECT venue, symbol, resolution, ts, funding_rate, source, ingested_at
+            FROM funding_rates
+            WHERE symbol = ? AND resolution = ?
+        """
+        params: list[object] = [symbol, resolution]
+        if venue is not None:
+            query += " AND venue = ?"
+            params.append(venue)
+        query += " ORDER BY ts"
+        rows = self._con.execute(query, params).fetchall()
+        return [
+            FundingRate(
+                venue=row[0],
+                symbol=row[1],
+                resolution=row[2],
+                ts=_as_utc(row[3]),
+                funding_rate=row[4],
+                source=row[5],
+                ingested_at=_as_utc(row[6]),
+            )
+            for row in rows
+        ]
+
+    def read_open_interest(
+        self,
+        symbol: str,
+        resolution: str,
+        *,
+        venue: str | None = None,
+    ) -> list[OpenInterest]:
+        query = """
+            SELECT venue, symbol, resolution, ts, open, high, low, close, source, ingested_at
+            FROM open_interest
+            WHERE symbol = ? AND resolution = ?
+        """
+        params: list[object] = [symbol, resolution]
+        if venue is not None:
+            query += " AND venue = ?"
+            params.append(venue)
+        query += " ORDER BY ts"
+        rows = self._con.execute(query, params).fetchall()
+        return [
+            OpenInterest(
+                venue=row[0],
+                symbol=row[1],
+                resolution=row[2],
+                ts=_as_utc(row[3]),
+                open=row[4],
+                high=row[5],
+                low=row[6],
+                close=row[7],
+                source=row[8],
+                ingested_at=_as_utc(row[9]),
             )
             for row in rows
         ]
@@ -383,6 +538,8 @@ class Storage:
         for table in (
             "instruments",
             "candles",
+            "funding_rates",
+            "open_interest",
             "ticker_snapshots",
             "context_series",
             "news_items",

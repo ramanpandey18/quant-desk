@@ -2,8 +2,8 @@
 
 Research and recommendation engine for Delta Exchange India perpetual futures.
 
-**Status:** Phase 1 — market data + free context data. No signals, no execution,
-no trading keys.
+**Status:** Phase 1B — market data, free context data, Yahoo fallback history, and
+Delta-native funding/OI history. No signals, no execution, no trading keys.
 
 Quant Desk is a local research system. It collects public market data, validates it, and
 will later produce ranked, explainable trade recommendations for a small universe of
@@ -56,6 +56,19 @@ Backfill 3 years of 4h and 1d candles for all configured symbols:
 quant-desk --config configs/universe.yaml backfill --years 3
 ```
 
+Backfill Delta funding-rate and open-interest history for all configured
+symbols/timeframes:
+
+```bash
+quant-desk --config configs/universe.yaml derivatives --years 3
+```
+
+Backfill longer histories for short-coverage symbols from Yahoo Finance:
+
+```bash
+quant-desk --fallback-config configs/fallback.yaml fallback --years 2
+```
+
 Refresh instrument metadata and take a funding/open-interest snapshot:
 
 ```bash
@@ -75,6 +88,7 @@ Run data-quality checks:
 ```bash
 quant-desk --config configs/universe.yaml quality
 quant-desk --config configs/universe.yaml quality --strict --record
+quant-desk quality --venue yahoo
 ```
 
 Export the DuckDB tables to Parquet:
@@ -93,7 +107,9 @@ quant-desk --config configs/universe.yaml export
 | `quant-desk ingest tickers` | Snapshot mark price, funding, OI, and turnover. |
 | `quant-desk ingest candles` | Fetch one symbol and timeframe. |
 | `quant-desk backfill` | Backfill all configured symbols/timeframes. |
-| `quant-desk quality` | Detect gaps, duplicates, and invalid OHLCV. |
+| `quant-desk derivatives` | Backfill Delta funding-rate and open-interest history. |
+| `quant-desk fallback` | Backfill short histories from Yahoo Finance. |
+| `quant-desk quality` | Detect gaps, duplicates, and invalid OHLCV. Use `--venue yahoo` for fallback data. |
 | `quant-desk context all` | Ingest all configured context sources. |
 | `quant-desk context fred` | Ingest FRED macro series. |
 | `quant-desk context defillama` | Ingest protocol TVL and fees. |
@@ -113,6 +129,8 @@ data/
   parquet/
     instruments.parquet
     candles.parquet
+    funding_rates.parquet
+    open_interest.parquet
     ticker_snapshots.parquet
     context_series.parquet
     news_items.parquet
@@ -123,6 +141,8 @@ DuckDB tables:
 
 - `instruments` — product specs, contract value, fees, funding interval, launch time.
 - `candles` — normalized OHLCV keyed by venue, symbol, resolution, and timestamp.
+- `funding_rates` — Delta funding-rate history as reported per interval.
+- `open_interest` — Delta open-interest OHLC history in underlying-asset units.
 - `ticker_snapshots` — observed funding, open interest, mark/spot price, and turnover.
 - `context_series` — daily macro, DeFi, and sentiment series.
 - `news_items` — RSS headlines with source, publication time, and summary.
@@ -132,6 +152,15 @@ DuckDB tables:
 Delta's candle endpoint returns the newest page first and caps a response at 4,000 bars.
 The collector paginates backwards until the requested start date is reached. This is
 required for multi-year 4h history.
+
+The same endpoint provides funding and open-interest history with `FUNDING:<symbol>`
+and `OI:<symbol>`. Funding values are stored as Delta reports them (percentage points
+per funding interval). Open-interest values are stored in underlying-asset units, not
+contracts or USD. Delta does not expose a native historical liquidation endpoint.
+
+Yahoo fallback candles are stored with `venue = 'yahoo'` and `source = 'yahoo_chart'`.
+They never overwrite Delta candles. Yahoo `1h` data is resampled into UTC-aligned 4h
+bars; `1d` data is stored directly. Yahoo caps `1h` history at roughly 720 days.
 
 ## Context sources
 
@@ -167,8 +196,21 @@ do not have multi-year history:
 | XMRUSD | 2026-01-15 |
 | XAUTUSD | 2026-04-17 |
 
-A later phase will add a fallback source for longer histories and for assets whose Delta
-history is too short for model training. Delta stays the execution-venue reference.
+Yahoo fallback history is configured in [`configs/fallback.yaml`](configs/fallback.yaml)
+for `XAUTUSD`, `XMRUSD`, and `ZECUSD`. Delta remains the execution-venue reference.
+
+Fallback validation against overlapping Delta bars:
+
+| Symbol | 4h return correlation | 1d return correlation |
+|---|---:|---:|
+| XAUTUSD | 0.984 | 0.998 |
+| XMRUSD | 0.979 | 0.993 |
+| ZECUSD | 0.993 | 0.999 |
+
+Yahoo history is not complete. Known 4h gaps affect all three fallback symbols on
+2025-10-28 and 2025-11-28; XAUTUSD also has a multi-day gap around 2026-04-23 to
+2026-04-27. Daily bars are missing 2026-10-29. Treat fallback features as research data,
+not execution prices, and keep Delta as the source of truth when both venues overlap.
 
 ## Development
 
@@ -187,8 +229,8 @@ quant-desk --data-dir /tmp/quant-desk-smoke coverage
 ## Roadmap
 
 1. **Phase 0 — foundation:** scaffold, Delta ingestion, storage, quality checks. *(done)*
-2. **Phase 1 — context:** FRED, DeFiLlama, Fear & Greed, and RSS. *(current)*
-3. **Phase 1B — history and flow:** fallback candle history, Coinalyze funding/OI/liquidations.
+2. **Phase 1 — context:** FRED, DeFiLlama, Fear & Greed, and RSS. *(done)*
+3. **Phase 1B — history and flow:** Yahoo fallback candles and Delta-native funding/OI history *(done)*; liquidation proxies *(next)*.
 4. **Phase 2 — features:** trend, volatility, funding, OI, basis, macro, and sentiment features.
 5. **Phase 3 — models:** baseline rules, walk-forward validation, calibrated probabilities.
 6. **Phase 4 — recommendations:** portfolio construction, risk limits, Telegram delivery.
