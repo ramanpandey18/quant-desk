@@ -195,6 +195,50 @@ class OpenInterest:
 
 
 @dataclass(frozen=True, slots=True)
+class FeatureValue:
+    symbol: str
+    resolution: str
+    ts: datetime
+    feature: str
+    value: float
+    venue: str = VENUE
+    computed_at: datetime = field(default_factory=utc_now)
+
+    def as_row(self) -> tuple[object, ...]:
+        return (
+            self.venue,
+            self.symbol,
+            self.resolution,
+            self.ts,
+            self.feature,
+            self.value,
+            self.computed_at,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class LabelValue:
+    symbol: str
+    resolution: str
+    ts: datetime
+    horizon_days: int
+    forward_return: float
+    venue: str = VENUE
+    computed_at: datetime = field(default_factory=utc_now)
+
+    def as_row(self) -> tuple[object, ...]:
+        return (
+            self.venue,
+            self.symbol,
+            self.resolution,
+            self.ts,
+            self.horizon_days,
+            self.forward_return,
+            self.computed_at,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ContextPoint:
     series_id: str
     category: str

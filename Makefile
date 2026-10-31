@@ -2,7 +2,7 @@ PYTHON ?= python3
 VENV ?= .venv
 BIN := $(VENV)/bin
 
-.PHONY: setup lint test backfill derivatives fallback coverage quality context context-coverage export clean
+.PHONY: setup lint test backfill derivatives features fallback coverage quality context context-coverage export clean
 
 setup:
 	$(PYTHON) -m venv $(VENV)
@@ -20,6 +20,9 @@ backfill:
 
 derivatives:
 	$(BIN)/quant-desk derivatives --years 3
+
+features:
+	$(BIN)/quant-desk features
 
 fallback:
 	$(BIN)/quant-desk fallback --years 2

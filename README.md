@@ -2,8 +2,9 @@
 
 Research and recommendation engine for Delta Exchange India perpetual futures.
 
-**Status:** Phase 1B — market data, free context data, Yahoo fallback history, and
-Delta-native funding/OI history. No signals, no execution, no trading keys.
+**Status:** Phase 2A — point-in-time feature engineering and forward-return labels on
+top of market data, free context data, Yahoo fallback history, and Delta-native
+funding/OI history. No signals, no execution, no trading keys.
 
 Quant Desk is a local research system. It collects public market data, validates it, and
 will later produce ranked, explainable trade recommendations for a small universe of
@@ -83,6 +84,13 @@ quant-desk --context-config configs/context.yaml context all
 quant-desk context coverage
 ```
 
+Build point-in-time features and forward-return labels:
+
+```bash
+quant-desk --config configs/universe.yaml features
+quant-desk coverage
+```
+
 Run data-quality checks:
 
 ```bash
@@ -109,6 +117,7 @@ quant-desk --config configs/universe.yaml export
 | `quant-desk ingest candles` | Fetch one symbol and timeframe. |
 | `quant-desk backfill` | Backfill all configured symbols/timeframes. |
 | `quant-desk derivatives` | Backfill Delta funding-rate and open-interest history. |
+| `quant-desk features` | Build point-in-time features and forward-return labels. |
 | `quant-desk fallback` | Backfill short histories from Yahoo Finance. |
 | `quant-desk quality` | Detect gaps, duplicates, and invalid values. Use `--dataset derivatives` for funding/OI, `--dataset all` for both, or `--venue yahoo` for fallback candles. |
 | `quant-desk context all` | Ingest all configured context sources. |
@@ -132,6 +141,8 @@ data/
     candles.parquet
     funding_rates.parquet
     open_interest.parquet
+    feature_values.parquet
+    labels.parquet
     ticker_snapshots.parquet
     context_series.parquet
     news_items.parquet
@@ -144,6 +155,8 @@ DuckDB tables:
 - `candles` — normalized OHLCV keyed by venue, symbol, resolution, and timestamp.
 - `funding_rates` — Delta funding-rate history as reported per interval.
 - `open_interest` — Delta open-interest OHLC history in underlying-asset units.
+- `feature_values` — long-format point-in-time features keyed by symbol, timeframe, timestamp, and feature name.
+- `labels` — forward log returns keyed by symbol, timeframe, timestamp, and horizon.
 - `ticker_snapshots` — observed funding, open interest, mark/spot price, and turnover.
 - `context_series` — daily macro, DeFi, and sentiment series.
 - `news_items` — RSS headlines with source, publication time, and summary.
@@ -161,6 +174,13 @@ contracts or USD. Delta does not expose a native historical liquidation endpoint
 
 Derivative quality checks cover missing bars, duplicate/misaligned timestamps,
 non-finite funding rates, negative or non-finite OI, and invalid OI OHLC bounds.
+
+Feature engineering is point-in-time. Funding and OI are aligned to each candle with an
+as-of join, and macro/sentiment context is lagged by one calendar day. Forward labels are
+stored separately in `labels` so they cannot leak into model inputs. The first feature set
+covers price/trend, volatility, volume, funding, OI, macro, and sentiment. External
+liquidation history is intentionally excluded; Delta has no native liquidation endpoint,
+so OI flush and deleveraging features are used instead.
 
 Yahoo fallback candles are stored with `venue = 'yahoo'` and `source = 'yahoo_chart'`.
 They never overwrite Delta candles. Yahoo `1h` data is resampled into UTC-aligned 4h
@@ -234,8 +254,8 @@ quant-desk --data-dir /tmp/quant-desk-smoke coverage
 
 1. **Phase 0 — foundation:** scaffold, Delta ingestion, storage, quality checks. *(done)*
 2. **Phase 1 — context:** FRED, DeFiLlama, Fear & Greed, and RSS. *(done)*
-3. **Phase 1B — history and flow:** Yahoo fallback candles and Delta-native funding/OI history *(done)*; liquidation proxies *(next)*.
-4. **Phase 2 — features:** trend, volatility, funding, OI, basis, macro, and sentiment features.
+3. **Phase 1B — history and flow:** Yahoo fallback candles, Delta-native funding/OI history, and derivative quality checks *(done)*; external liquidation history not used.
+4. **Phase 2A — features:** point-in-time trend, volatility, funding, OI, macro, and sentiment features with forward-return labels. *(in progress)*
 5. **Phase 3 — models:** baseline rules, walk-forward validation, calibrated probabilities.
 6. **Phase 4 — recommendations:** portfolio construction, risk limits, Telegram delivery.
 7. **Phase 5 — paper trading:** nightly 21:00 IST decisions, fill journal, evaluation.

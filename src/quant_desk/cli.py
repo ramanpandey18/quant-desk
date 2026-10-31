@@ -12,6 +12,7 @@ from quant_desk.constants import SUPPORTED_RESOLUTIONS
 from quant_desk.context.client import ContextClient
 from quant_desk.context.config import load_context_config
 from quant_desk.context.ingest import ContextIngestor
+from quant_desk.features import DEFAULT_HORIZONS, FeatureBuilder, FeatureBuildResult
 from quant_desk.http import DeltaClient
 from quant_desk.ingestion.delta import DeltaIngestor
 from quant_desk.ingestion.yahoo import YahooIngestor
@@ -89,14 +90,48 @@ def _print_coverage_rows(rows: Sequence[dict[str, object]]) -> None:
         )
 
 
+def _print_feature_coverage(rows: Sequence[dict[str, object]]) -> None:
+    if not rows:
+        print("  no data")
+        return
+    print(f"{'SYMBOL':10} {'RES':4} {'ROWS':>8} {'FEATURES':>8}  {'FIRST':19}  {'LAST':19}")
+    for row in rows:
+        first_ts = row["first_ts"]
+        last_ts = row["last_ts"]
+        first = first_ts.strftime("%Y-%m-%d %H:%M:%S") if isinstance(first_ts, datetime) else "-"
+        last = last_ts.strftime("%Y-%m-%d %H:%M:%S") if isinstance(last_ts, datetime) else "-"
+        print(
+            f"{row['symbol']:10} {row['resolution']:4} {row['rows']:8d} "
+            f"{row['features']:8d}  {first:19}  {last:19}"
+        )
+
+
+def _print_label_coverage(rows: Sequence[dict[str, object]]) -> None:
+    if not rows:
+        print("  no data")
+        return
+    print(f"{'SYMBOL':10} {'RES':4} {'DAYS':>4} {'ROWS':>8}  {'FIRST':19}  {'LAST':19}")
+    for row in rows:
+        first_ts = row["first_ts"]
+        last_ts = row["last_ts"]
+        first = first_ts.strftime("%Y-%m-%d %H:%M:%S") if isinstance(first_ts, datetime) else "-"
+        last = last_ts.strftime("%Y-%m-%d %H:%M:%S") if isinstance(last_ts, datetime) else "-"
+        print(
+            f"{row['symbol']:10} {row['resolution']:4} {row['horizon_days']:4d} "
+            f"{row['rows']:8d}  {first:19}  {last:19}"
+        )
+
+
 def _cmd_coverage(args: argparse.Namespace) -> int:
     settings = _settings_from_args(args)
     with Storage(settings.duckdb_path) as storage:
         candles = storage.coverage()
         funding = storage.funding_coverage()
         open_interest = storage.open_interest_coverage()
-    if not candles and not funding and not open_interest:
-        print("no market data")
+        features = storage.feature_coverage()
+        labels = storage.label_coverage()
+    if not any((candles, funding, open_interest, features, labels)):
+        print("no data")
         return 0
     for title, rows in (
         ("CANDLES", candles),
@@ -106,6 +141,11 @@ def _cmd_coverage(args: argparse.Namespace) -> int:
         print(title)
         _print_coverage_rows(rows)
         print()
+    print("FEATURES")
+    _print_feature_coverage(features)
+    print()
+    print("LABELS")
+    _print_label_coverage(labels)
     return 0
 
 
@@ -201,6 +241,31 @@ def _cmd_derivatives(args: argparse.Namespace) -> int:
         )
     print(f"window: {start_dt.isoformat()} -> {end_dt.isoformat()}")
     return 1 if _print_results(results) else 0
+
+
+def _cmd_features(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    universe = load_universe(Path(args.config))
+    symbols = args.symbols or universe.symbol_names
+    resolutions = args.resolutions or universe.timeframes
+    with Storage(settings.duckdb_path) as storage:
+        results = FeatureBuilder(storage, horizons=args.horizons).build(
+            symbols=symbols,
+            resolutions=resolutions,
+        )
+    failures = 0
+    for result in results:
+        if result.status != "success":
+            failures += 1
+        _print_feature_result(result)
+    return 1 if failures else 0
+
+
+def _print_feature_result(result: FeatureBuildResult) -> None:
+    print(
+        f"{result.status:7} {result.symbol:10} {result.resolution:4} "
+        f"{result.features:8d} features {result.labels:8d} labels {result.error or ''}"
+    )
 
 
 def _cmd_quality(args: argparse.Namespace) -> int:
@@ -441,6 +506,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="window size if --start is omitted",
     )
 
+    features = subparsers.add_parser(
+        "features",
+        help="build point-in-time features and forward-return labels",
+    )
+    _add_common_overrides(features)
+    features.add_argument("--symbols", nargs="+", help="subset of universe symbols")
+    features.add_argument(
+        "--resolutions",
+        nargs="+",
+        choices=sorted(SUPPORTED_RESOLUTIONS),
+        help="subset of timeframes",
+    )
+    features.add_argument(
+        "--horizons",
+        nargs="+",
+        type=int,
+        default=list(DEFAULT_HORIZONS),
+        help="forward-return horizons in days (default: 1 3 7)",
+    )
+
     quality = subparsers.add_parser("quality", help="run candle data-quality checks")
     _add_common_overrides(quality)
     quality.add_argument("--symbols", nargs="+", help="subset of universe symbols")
@@ -535,6 +620,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_backfill(args)
     if args.command == "derivatives":
         return _cmd_derivatives(args)
+    if args.command == "features":
+        return _cmd_features(args)
     if args.command == "quality":
         return _cmd_quality(args)
     if args.command == "fallback":

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import csv
 import logging
+import tempfile
 import uuid
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
@@ -12,8 +14,10 @@ import duckdb
 from quant_desk.models import (
     Candle,
     ContextPoint,
+    FeatureValue,
     FundingRate,
     Instrument,
+    LabelValue,
     NewsItem,
     OpenInterest,
     QualityIssue,
@@ -92,6 +96,28 @@ CREATE TABLE IF NOT EXISTS open_interest (
     source VARCHAR NOT NULL,
     ingested_at TIMESTAMP NOT NULL,
     PRIMARY KEY (venue, symbol, resolution, ts)
+);
+
+CREATE TABLE IF NOT EXISTS feature_values (
+    venue VARCHAR NOT NULL,
+    symbol VARCHAR NOT NULL,
+    resolution VARCHAR NOT NULL,
+    ts TIMESTAMP NOT NULL,
+    feature VARCHAR NOT NULL,
+    value DOUBLE NOT NULL,
+    computed_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (venue, symbol, resolution, ts, feature)
+);
+
+CREATE TABLE IF NOT EXISTS labels (
+    venue VARCHAR NOT NULL,
+    symbol VARCHAR NOT NULL,
+    resolution VARCHAR NOT NULL,
+    ts TIMESTAMP NOT NULL,
+    horizon_days INTEGER NOT NULL,
+    forward_return DOUBLE NOT NULL,
+    computed_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (venue, symbol, resolution, ts, horizon_days)
 );
 
 CREATE TABLE IF NOT EXISTS ticker_snapshots (
@@ -203,6 +229,57 @@ class Storage:
             [point.as_row() for point in points],
         )
         return len(points)
+
+    def _bulk_upsert_rows(
+        self,
+        table: str,
+        columns: Sequence[str],
+        rows: Sequence[Sequence[object]],
+    ) -> int:
+        if not rows:
+            return 0
+        column_sql = ", ".join(columns)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            newline="",
+            suffix=".csv",
+            delete=False,
+        ) as handle:
+            writer = csv.writer(handle)
+            writer.writerow(columns)
+            writer.writerows(rows)
+            temp_path = Path(handle.name)
+        try:
+            self._con.execute(
+                f"INSERT OR REPLACE INTO {table} ({column_sql}) "
+                f"SELECT {column_sql} FROM read_csv_auto(?, header=true)",
+                [str(temp_path)],
+            )
+        finally:
+            temp_path.unlink(missing_ok=True)
+        return len(rows)
+
+    def upsert_features(self, features: Sequence[FeatureValue]) -> int:
+        return self._bulk_upsert_rows(
+            "feature_values",
+            ("venue", "symbol", "resolution", "ts", "feature", "value", "computed_at"),
+            [feature.as_row() for feature in features],
+        )
+
+    def upsert_labels(self, labels: Sequence[LabelValue]) -> int:
+        return self._bulk_upsert_rows(
+            "labels",
+            (
+                "venue",
+                "symbol",
+                "resolution",
+                "ts",
+                "horizon_days",
+                "forward_return",
+                "computed_at",
+            ),
+            [label.as_row() for label in labels],
+        )
 
     def upsert_instruments(self, instruments: Sequence[Instrument]) -> int:
         if not instruments:
@@ -334,6 +411,119 @@ class Storage:
             "first_ts": _as_utc(row[4]),
             "last_ts": _as_utc(row[5]),
         }
+
+    def feature_coverage(self) -> list[dict[str, Any]]:
+        rows = self._con.execute(
+            """
+            SELECT venue, symbol, resolution, COUNT(*) AS rows,
+                   COUNT(DISTINCT feature) AS features,
+                   MIN(ts) AS first_ts, MAX(ts) AS last_ts
+            FROM feature_values
+            GROUP BY venue, symbol, resolution
+            ORDER BY venue, symbol, resolution
+            """
+        ).fetchall()
+        return [
+            {
+                "venue": row[0],
+                "symbol": row[1],
+                "resolution": row[2],
+                "rows": row[3],
+                "features": row[4],
+                "first_ts": _as_utc(row[5]),
+                "last_ts": _as_utc(row[6]),
+            }
+            for row in rows
+        ]
+
+    def label_coverage(self) -> list[dict[str, Any]]:
+        rows = self._con.execute(
+            """
+            SELECT venue, symbol, resolution, horizon_days, COUNT(*) AS rows,
+                   MIN(ts) AS first_ts, MAX(ts) AS last_ts
+            FROM labels
+            GROUP BY venue, symbol, resolution, horizon_days
+            ORDER BY venue, symbol, resolution, horizon_days
+            """
+        ).fetchall()
+        return [
+            {
+                "venue": row[0],
+                "symbol": row[1],
+                "resolution": row[2],
+                "horizon_days": row[3],
+                "rows": row[4],
+                "first_ts": _as_utc(row[5]),
+                "last_ts": _as_utc(row[6]),
+            }
+            for row in rows
+        ]
+
+    def read_features(
+        self,
+        symbol: str,
+        resolution: str,
+        *,
+        feature: str | None = None,
+        venue: str | None = None,
+    ) -> list[FeatureValue]:
+        query = """
+            SELECT venue, symbol, resolution, ts, feature, value, computed_at
+            FROM feature_values
+            WHERE symbol = ? AND resolution = ?
+        """
+        params: list[object] = [symbol, resolution]
+        if feature is not None:
+            query += " AND feature = ?"
+            params.append(feature)
+        if venue is not None:
+            query += " AND venue = ?"
+            params.append(venue)
+        query += " ORDER BY ts, feature"
+        rows = self._con.execute(query, params).fetchall()
+        return [
+            FeatureValue(
+                venue=row[0],
+                symbol=row[1],
+                resolution=row[2],
+                ts=_as_utc(row[3]),
+                feature=row[4],
+                value=row[5],
+                computed_at=_as_utc(row[6]),
+            )
+            for row in rows
+        ]
+
+    def read_labels(
+        self,
+        symbol: str,
+        resolution: str,
+        *,
+        venue: str | None = None,
+    ) -> list[LabelValue]:
+        query = """
+            SELECT venue, symbol, resolution, ts, horizon_days, forward_return, computed_at
+            FROM labels
+            WHERE symbol = ? AND resolution = ?
+        """
+        params: list[object] = [symbol, resolution]
+        if venue is not None:
+            query += " AND venue = ?"
+            params.append(venue)
+        query += " ORDER BY ts, horizon_days"
+        rows = self._con.execute(query, params).fetchall()
+        return [
+            LabelValue(
+                venue=row[0],
+                symbol=row[1],
+                resolution=row[2],
+                ts=_as_utc(row[3]),
+                horizon_days=row[4],
+                forward_return=row[5],
+                computed_at=_as_utc(row[6]),
+            )
+            for row in rows
+        ]
 
     def context_coverage(self) -> list[dict[str, Any]]:
         rows = self._con.execute(
@@ -540,6 +730,8 @@ class Storage:
             "candles",
             "funding_rates",
             "open_interest",
+            "feature_values",
+            "labels",
             "ticker_snapshots",
             "context_series",
             "news_items",
