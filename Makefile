@@ -29,6 +29,7 @@ coverage:
 
 quality:
 	$(BIN)/quant-desk quality --strict
+	$(BIN)/quant-desk quality --dataset derivatives --strict
 	$(BIN)/quant-desk quality --venue yahoo
 
 context:

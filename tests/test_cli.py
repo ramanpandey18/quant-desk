@@ -25,3 +25,11 @@ def test_resolve_window_uses_years() -> None:
     start, end = resolve_window(start=None, end="2026-01-01", years=1)
     assert end == datetime(2026, 1, 1, tzinfo=UTC)
     assert (end - start).days >= 365
+
+
+def test_quality_parser_supports_derivative_dataset() -> None:
+    args = build_parser().parse_args(
+        ["quality", "--dataset", "derivatives", "--symbols", "BTCUSD"]
+    )
+    assert args.dataset == "derivatives"
+    assert args.symbols == ["BTCUSD"]

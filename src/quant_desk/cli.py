@@ -17,7 +17,7 @@ from quant_desk.ingestion.delta import DeltaIngestor
 from quant_desk.ingestion.yahoo import YahooIngestor
 from quant_desk.logging import configure_logging
 from quant_desk.models import IngestResult, utc_now
-from quant_desk.quality import check_storage
+from quant_desk.quality import check_storage, check_storage_derivatives
 from quant_desk.storage import Storage
 
 logger = logging.getLogger(__name__)
@@ -208,7 +208,7 @@ def _cmd_quality(args: argparse.Namespace) -> int:
     universe = load_universe(Path(args.config))
     if args.symbols:
         symbols = args.symbols
-    elif args.venue == "yahoo":
+    elif args.dataset == "candles" and args.venue == "yahoo":
         fallback_path = Path(
             getattr(args, "fallback_config", None) or settings.fallback_config_path
         )
@@ -217,12 +217,24 @@ def _cmd_quality(args: argparse.Namespace) -> int:
         symbols = universe.symbol_names
     resolutions = args.resolutions or universe.timeframes
     with Storage(settings.duckdb_path) as storage:
-        issues = check_storage(
-            storage,
-            symbols=symbols,
-            resolutions=resolutions,
-            venue=args.venue,
-        )
+        issues = []
+        if args.dataset in ("candles", "all"):
+            issues.extend(
+                check_storage(
+                    storage,
+                    symbols=symbols,
+                    resolutions=resolutions,
+                    venue=args.venue,
+                )
+            )
+        if args.dataset in ("derivatives", "all"):
+            issues.extend(
+                check_storage_derivatives(
+                    storage,
+                    symbols=symbols,
+                    resolutions=resolutions,
+                )
+            )
         if args.record:
             storage.record_quality_issues(issues)
 
@@ -439,9 +451,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="subset of timeframes",
     )
     quality.add_argument(
+        "--dataset",
+        choices=["candles", "derivatives", "all"],
+        default="candles",
+        help="dataset to check (default: candles; derivatives = funding + OI)",
+    )
+    quality.add_argument(
         "--venue",
         default="delta_india",
-        help="venue to check (default: delta_india; use yahoo for fallback data)",
+        help="candle venue (default: delta_india; use yahoo for fallback data)",
     )
     quality.add_argument("--record", action="store_true", help="store issues in DuckDB")
     quality.add_argument("--strict", action="store_true", help="exit 1 when errors are found")

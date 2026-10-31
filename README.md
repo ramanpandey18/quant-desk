@@ -87,7 +87,8 @@ Run data-quality checks:
 
 ```bash
 quant-desk --config configs/universe.yaml quality
-quant-desk --config configs/universe.yaml quality --strict --record
+quant-desk --config configs/universe.yaml quality --dataset derivatives
+quant-desk --config configs/universe.yaml quality --dataset all --strict --record
 quant-desk quality --venue yahoo
 ```
 
@@ -109,7 +110,7 @@ quant-desk --config configs/universe.yaml export
 | `quant-desk backfill` | Backfill all configured symbols/timeframes. |
 | `quant-desk derivatives` | Backfill Delta funding-rate and open-interest history. |
 | `quant-desk fallback` | Backfill short histories from Yahoo Finance. |
-| `quant-desk quality` | Detect gaps, duplicates, and invalid OHLCV. Use `--venue yahoo` for fallback data. |
+| `quant-desk quality` | Detect gaps, duplicates, and invalid values. Use `--dataset derivatives` for funding/OI, `--dataset all` for both, or `--venue yahoo` for fallback candles. |
 | `quant-desk context all` | Ingest all configured context sources. |
 | `quant-desk context fred` | Ingest FRED macro series. |
 | `quant-desk context defillama` | Ingest protocol TVL and fees. |
@@ -157,6 +158,9 @@ The same endpoint provides funding and open-interest history with `FUNDING:<symb
 and `OI:<symbol>`. Funding values are stored as Delta reports them (percentage points
 per funding interval). Open-interest values are stored in underlying-asset units, not
 contracts or USD. Delta does not expose a native historical liquidation endpoint.
+
+Derivative quality checks cover missing bars, duplicate/misaligned timestamps,
+non-finite funding rates, negative or non-finite OI, and invalid OI OHLC bounds.
 
 Yahoo fallback candles are stored with `venue = 'yahoo'` and `source = 'yahoo_chart'`.
 They never overwrite Delta candles. Yahoo `1h` data is resampled into UTC-aligned 4h
