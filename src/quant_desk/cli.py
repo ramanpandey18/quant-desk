@@ -18,7 +18,11 @@ from quant_desk.ingestion.delta import DeltaIngestor
 from quant_desk.ingestion.yahoo import YahooIngestor
 from quant_desk.logging import configure_logging
 from quant_desk.models import IngestResult, utc_now
-from quant_desk.quality import check_storage, check_storage_derivatives
+from quant_desk.quality import (
+    check_storage,
+    check_storage_derivatives,
+    check_storage_features,
+)
 from quant_desk.storage import Storage
 
 logger = logging.getLogger(__name__)
@@ -268,6 +272,24 @@ def _print_feature_result(result: FeatureBuildResult) -> None:
     )
 
 
+def _cmd_dataset(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    output = (
+        Path(args.output)
+        if args.output
+        else settings.parquet_dir / "training_dataset.parquet"
+    )
+    with Storage(settings.duckdb_path) as storage:
+        path = storage.export_training_dataset(
+            output,
+            symbols=args.symbols,
+            resolutions=args.resolutions,
+            horizons=args.horizons,
+        )
+    print(path)
+    return 0
+
+
 def _cmd_quality(args: argparse.Namespace) -> int:
     settings = _settings_from_args(args)
     universe = load_universe(Path(args.config))
@@ -298,6 +320,15 @@ def _cmd_quality(args: argparse.Namespace) -> int:
                     storage,
                     symbols=symbols,
                     resolutions=resolutions,
+                )
+            )
+        if args.dataset in ("features", "all"):
+            issues.extend(
+                check_storage_features(
+                    storage,
+                    symbols=symbols,
+                    resolutions=resolutions,
+                    expected_horizons=args.horizons,
                 )
             )
         if args.record:
@@ -526,6 +557,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="forward-return horizons in days (default: 1 3 7)",
     )
 
+    dataset = subparsers.add_parser(
+        "dataset",
+        help="assemble a wide feature/label training dataset",
+    )
+    _add_common_overrides(dataset)
+    dataset.add_argument("--symbols", nargs="+", help="subset of universe symbols")
+    dataset.add_argument(
+        "--resolutions",
+        nargs="+",
+        choices=sorted(SUPPORTED_RESOLUTIONS),
+        help="subset of timeframes",
+    )
+    dataset.add_argument(
+        "--horizons",
+        nargs="+",
+        type=int,
+        help="subset of label horizons (default: all available)",
+    )
+    dataset.add_argument(
+        "--output",
+        help="output Parquet path (default: <data-dir>/parquet/training_dataset.parquet)",
+    )
+
     quality = subparsers.add_parser("quality", help="run candle data-quality checks")
     _add_common_overrides(quality)
     quality.add_argument("--symbols", nargs="+", help="subset of universe symbols")
@@ -537,9 +591,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     quality.add_argument(
         "--dataset",
-        choices=["candles", "derivatives", "all"],
+        choices=["candles", "derivatives", "features", "all"],
         default="candles",
-        help="dataset to check (default: candles; derivatives = funding + OI)",
+        help=(
+            "dataset to check (default: candles; derivatives = funding + OI; "
+            "features = feature values + labels)"
+        ),
+    )
+    quality.add_argument(
+        "--horizons",
+        nargs="+",
+        type=int,
+        default=list(DEFAULT_HORIZONS),
+        help="expected label horizons in days (default: 1 3 7)",
     )
     quality.add_argument(
         "--venue",
@@ -622,6 +686,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_derivatives(args)
     if args.command == "features":
         return _cmd_features(args)
+    if args.command == "dataset":
+        return _cmd_dataset(args)
     if args.command == "quality":
         return _cmd_quality(args)
     if args.command == "fallback":

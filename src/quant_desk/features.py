@@ -81,6 +81,18 @@ def _pct_change(current: float | None, previous: float | None) -> float | None:
     return current / previous - 1.0
 
 
+def _zscore(
+    value: float | None,
+    mean: float | None,
+    std: float | None,
+) -> float | None:
+    if value is None or mean is None:
+        return None
+    if std is None or std == 0:
+        return 0.0
+    return (value - mean) / std
+
+
 def _ema(values: Sequence[float], span: int) -> list[float]:
     alpha = 2.0 / (span + 1.0)
     output: list[float] = []
@@ -350,11 +362,7 @@ def compute_series_features(
         add("vol_30d", vol30_std[index] * annualization if vol30_std[index] is not None else None)
         add(
             "volume_z_30d",
-            (
-                (volumes[index] - volume_mean[index]) / volume_std[index]
-                if volume_mean[index] is not None and volume_std[index] not in (None, 0)
-                else None
-            ),
+            _zscore(volumes[index], volume_mean[index], volume_std[index]),
         )
         add("range_pct", (highs[index] - lows[index]) / closes[index])
         add("drawdown_30d", closes[index] / drawdown_peak[index] - 1.0)
@@ -365,13 +373,7 @@ def compute_series_features(
         add("funding_mean_7d", funding_mean7[index])
         add(
             "funding_z_30d",
-            (
-                (funding_rate - funding_mean30[index]) / funding_std30[index]
-                if funding_rate is not None
-                and funding_mean30[index] is not None
-                and funding_std30[index] not in (None, 0)
-                else None
-            ),
+            _zscore(funding_rate, funding_mean30[index], funding_std30[index]),
         )
         add("funding_positive_ratio_7d", funding_positive[index])
 
@@ -385,13 +387,7 @@ def compute_series_features(
         add("oi_change_7d", _lagged_pct(oi_aligned, index, 7 * bars_per_day))
         add(
             "oi_z_30d",
-            (
-                (oi - oi_mean30[index]) / oi_std30[index]
-                if oi is not None
-                and oi_mean30[index] is not None
-                and oi_std30[index] not in (None, 0)
-                else None
-            ),
+            _zscore(oi, oi_mean30[index], oi_std30[index]),
         )
         add("oi_flush_1d", min(oi_change_1d, 0.0) if oi_change_1d is not None else None)
         add("oi_build_1d", max(oi_change_1d, 0.0) if oi_change_1d is not None else None)

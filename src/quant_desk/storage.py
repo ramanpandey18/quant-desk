@@ -35,6 +35,14 @@ def _as_utc(value: datetime | None) -> datetime | None:
         return value.replace(tzinfo=UTC)
     return value.astimezone(UTC)
 
+
+def _sql_string(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _sql_identifier(value: str) -> str:
+    return '"' + value.replace('"', '""') + '"'
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS instruments (
     venue VARCHAR NOT NULL,
@@ -524,6 +532,116 @@ class Storage:
             )
             for row in rows
         ]
+
+    def training_dataset_sql(
+        self,
+        *,
+        symbols: Sequence[str] | None = None,
+        resolutions: Sequence[str] | None = None,
+        horizons: Sequence[int] | None = None,
+    ) -> str:
+        feature_names = [
+            row[0]
+            for row in self._con.execute(
+                "SELECT DISTINCT feature FROM feature_values ORDER BY feature"
+            ).fetchall()
+        ]
+        if not feature_names:
+            raise ValueError("no feature values found; run `quant-desk features` first")
+
+        if horizons is None:
+            horizons = [
+                row[0]
+                for row in self._con.execute(
+                    "SELECT DISTINCT horizon_days FROM labels ORDER BY horizon_days"
+                ).fetchall()
+            ]
+        if not horizons:
+            raise ValueError("no label horizons found; run `quant-desk features` first")
+
+        where_parts: list[str] = []
+        label_where_parts: list[str] = []
+        if symbols:
+            values = ", ".join(_sql_string(symbol) for symbol in symbols)
+            where_parts.append(f"symbol IN ({values})")
+            label_where_parts.append(f"symbol IN ({values})")
+        if resolutions:
+            values = ", ".join(_sql_string(resolution) for resolution in resolutions)
+            where_parts.append(f"resolution IN ({values})")
+            label_where_parts.append(f"resolution IN ({values})")
+        label_where_parts.append(
+            f"horizon_days IN ({', '.join(str(int(horizon)) for horizon in horizons)})"
+        )
+        where_sql = f" WHERE {' AND '.join(where_parts)}" if where_parts else ""
+        label_where_sql = f" WHERE {' AND '.join(label_where_parts)}"
+
+        feature_columns = ",\n                ".join(
+            f"MAX(CASE WHEN feature = {_sql_string(name)} THEN value END) "
+            f"AS {_sql_identifier(name)}"
+            for name in feature_names
+        )
+        label_columns = ",\n                ".join(
+            f"MAX(CASE WHEN horizon_days = {int(horizon)} THEN forward_return END) "
+            f"AS {_sql_identifier(f'label_ret_{horizon}d')}"
+            for horizon in horizons
+        )
+        feature_select = ",\n               ".join(
+            f"f.{_sql_identifier(name)}" for name in feature_names
+        )
+        label_select = ",\n               ".join(
+            f"l.{_sql_identifier(f'label_ret_{horizon}d')}" for horizon in horizons
+        )
+
+        return f"""
+            WITH feature_wide AS (
+                SELECT venue, symbol, resolution, ts,
+                {feature_columns}
+                FROM feature_values{where_sql}
+                GROUP BY venue, symbol, resolution, ts
+            ),
+            label_wide AS (
+                SELECT venue, symbol, resolution, ts,
+                {label_columns}
+                FROM labels{label_where_sql}
+                GROUP BY venue, symbol, resolution, ts
+            )
+            SELECT f.venue, f.symbol, f.resolution, f.ts,
+               {feature_select},
+               {label_select}
+            FROM feature_wide f
+            LEFT JOIN label_wide l
+                ON f.venue = l.venue
+                AND f.symbol = l.symbol
+                AND f.resolution = l.resolution
+                AND f.ts = l.ts
+            ORDER BY f.symbol, f.resolution, f.ts
+        """
+
+    def export_training_dataset(
+        self,
+        path: Path,
+        *,
+        symbols: Sequence[str] | None = None,
+        resolutions: Sequence[str] | None = None,
+        horizons: Sequence[int] | None = None,
+    ) -> Path:
+        sql = self.training_dataset_sql(
+            symbols=symbols,
+            resolutions=resolutions,
+            horizons=horizons,
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        view_name = f"training_dataset_{uuid.uuid4().hex}"
+        escaped = str(path.resolve()).replace("'", "''")
+        self._con.execute(f"CREATE TEMP VIEW {view_name} AS {sql}")
+        try:
+            self._con.execute(
+                f"COPY (SELECT * FROM {view_name}) TO '{escaped}' "
+                "(FORMAT PARQUET, OVERWRITE_OR_IGNORE)"
+            )
+        finally:
+            self._con.execute(f"DROP VIEW IF EXISTS {view_name}")
+        return path
 
     def context_coverage(self) -> list[dict[str, Any]]:
         rows = self._con.execute(

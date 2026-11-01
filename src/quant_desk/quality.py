@@ -6,7 +6,14 @@ from datetime import datetime, timedelta
 from itertools import pairwise
 
 from quant_desk.constants import RESOLUTION_SECONDS, VENUE
-from quant_desk.models import Candle, FundingRate, OpenInterest, QualityIssue
+from quant_desk.models import (
+    Candle,
+    FeatureValue,
+    FundingRate,
+    LabelValue,
+    OpenInterest,
+    QualityIssue,
+)
 from quant_desk.storage import Storage
 
 
@@ -151,11 +158,13 @@ def _timestamp_issues(
     symbol: str,
     resolution: str,
     max_gap_reports: int = 25,
+    subject: str | None = None,
 ) -> list[QualityIssue]:
     step_seconds = RESOLUTION_SECONDS[resolution]
     step = timedelta(seconds=step_seconds)
     ordered = sorted(timestamps)
     issues: list[QualityIssue] = []
+    prefix = f"{subject}: " if subject else ""
 
     seen: set[datetime] = set()
     for ts in ordered:
@@ -166,7 +175,7 @@ def _timestamp_issues(
                     resolution=resolution,
                     issue_type="duplicate_timestamp",
                     severity="error",
-                    details=f"duplicate timestamp at {ts.isoformat()}",
+                    details=f"{prefix}duplicate timestamp at {ts.isoformat()}",
                     ts=ts,
                 )
             )
@@ -179,7 +188,7 @@ def _timestamp_issues(
                     resolution=resolution,
                     issue_type="misaligned_timestamp",
                     severity="warning",
-                    details=f"{ts.isoformat()} is not aligned to {resolution}",
+                    details=f"{prefix}{ts.isoformat()} is not aligned to {resolution}",
                     ts=ts,
                 )
             )
@@ -201,8 +210,8 @@ def _timestamp_issues(
                     issue_type="missing_bars",
                     severity="warning",
                     details=(
-                        f"{missing} missing bars between {previous.isoformat()} "
-                        f"and {current.isoformat()}"
+                        f"{prefix}{missing} missing bars between "
+                        f"{previous.isoformat()} and {current.isoformat()}"
                     ),
                     ts=current,
                 )
@@ -215,7 +224,9 @@ def _timestamp_issues(
                 resolution=resolution,
                 issue_type="missing_bars_truncated",
                 severity="warning",
-                details=f"{gap_reports - max_gap_reports} additional gaps not listed",
+                details=(
+                    f"{prefix}{gap_reports - max_gap_reports} additional gaps not listed"
+                ),
             )
         )
     return issues
@@ -325,6 +336,305 @@ def check_open_interest(
                     severity="error",
                     details=f"low above open/close/high at {point.ts.isoformat()}",
                     ts=point.ts,
+                )
+            )
+    return issues
+
+
+def check_features(
+    features: Sequence[FeatureValue],
+    *,
+    symbol: str | None = None,
+    resolution: str | None = None,
+    candle_timestamps: Sequence[datetime] | None = None,
+    latest_ts: datetime | None = None,
+) -> list[QualityIssue]:
+    if not features:
+        return [
+            QualityIssue(
+                symbol=symbol or "",
+                resolution=resolution or "",
+                issue_type="empty_dataset",
+                severity="error",
+                details="no feature values found",
+            )
+        ]
+
+    ordered = sorted(features, key=lambda feature: (feature.ts, feature.feature))
+    symbol = symbol or ordered[0].symbol
+    resolution = resolution or ordered[0].resolution
+    step = timedelta(seconds=RESOLUTION_SECONDS[resolution])
+    issues: list[QualityIssue] = []
+    by_feature: dict[str, list[FeatureValue]] = {}
+    seen: set[tuple[datetime, str]] = set()
+    candle_set = set(candle_timestamps) if candle_timestamps is not None else None
+
+    for feature in ordered:
+        key = (feature.ts, feature.feature)
+        if key in seen:
+            issues.append(
+                QualityIssue(
+                    symbol=symbol,
+                    resolution=resolution,
+                    issue_type="duplicate_feature",
+                    severity="error",
+                    details=(
+                        f"{feature.feature}: duplicate value at {feature.ts.isoformat()}"
+                    ),
+                    ts=feature.ts,
+                )
+            )
+        seen.add(key)
+
+        if int(feature.ts.timestamp()) % RESOLUTION_SECONDS[resolution] != 0:
+            issues.append(
+                QualityIssue(
+                    symbol=symbol,
+                    resolution=resolution,
+                    issue_type="misaligned_timestamp",
+                    severity="warning",
+                    details=(
+                        f"{feature.feature}: {feature.ts.isoformat()} is not aligned "
+                        f"to {resolution}"
+                    ),
+                    ts=feature.ts,
+                )
+            )
+
+        if candle_set is not None and feature.ts not in candle_set:
+            issues.append(
+                QualityIssue(
+                    symbol=symbol,
+                    resolution=resolution,
+                    issue_type="orphan_feature_timestamp",
+                    severity="warning",
+                    details=(
+                        f"{feature.feature}: {feature.ts.isoformat()} has no matching candle"
+                    ),
+                    ts=feature.ts,
+                )
+            )
+
+        if not math.isfinite(feature.value):
+            issues.append(
+                QualityIssue(
+                    symbol=symbol,
+                    resolution=resolution,
+                    issue_type="invalid_feature_value",
+                    severity="error",
+                    details=f"{feature.feature}: non-finite value at {feature.ts.isoformat()}",
+                    ts=feature.ts,
+                )
+            )
+        by_feature.setdefault(feature.feature, []).append(feature)
+
+    for name, values in sorted(by_feature.items()):
+        if len(values) > 1 and len({feature.value for feature in values}) == 1:
+            issues.append(
+                QualityIssue(
+                    symbol=symbol,
+                    resolution=resolution,
+                    issue_type="constant_feature",
+                    severity="warning",
+                    details=f"{name}: value is constant across {len(values)} rows",
+                )
+            )
+        if latest_ts is not None and values[-1].ts < latest_ts - step:
+            issues.append(
+                QualityIssue(
+                    symbol=symbol,
+                    resolution=resolution,
+                    issue_type="feature_ends_early",
+                    severity="warning",
+                    details=(
+                        f"{name}: last value is {values[-1].ts.isoformat()}, "
+                        f"latest candle is {latest_ts.isoformat()}"
+                    ),
+                    ts=values[-1].ts,
+                )
+            )
+
+    return issues
+
+
+def check_labels(
+    labels: Sequence[LabelValue],
+    *,
+    candles: Sequence[Candle] | None = None,
+    expected_horizons: Sequence[int] | None = None,
+    symbol: str | None = None,
+    resolution: str | None = None,
+    max_gap_reports: int = 25,
+) -> list[QualityIssue]:
+    if not labels:
+        return [
+            QualityIssue(
+                symbol=symbol or "",
+                resolution=resolution or "",
+                issue_type="empty_dataset",
+                severity="error",
+                details="no labels found",
+            )
+        ]
+
+    ordered = sorted(labels, key=lambda label: (label.ts, label.horizon_days))
+    symbol = symbol or ordered[0].symbol
+    resolution = resolution or ordered[0].resolution
+    step = timedelta(seconds=RESOLUTION_SECONDS[resolution])
+    latest_ts = candles[-1].ts if candles else None
+    issues: list[QualityIssue] = []
+    by_horizon: dict[int, list[LabelValue]] = {}
+    seen: set[tuple[datetime, int]] = set()
+
+    for label in ordered:
+        key = (label.ts, label.horizon_days)
+        if key in seen:
+            issues.append(
+                QualityIssue(
+                    symbol=symbol,
+                    resolution=resolution,
+                    issue_type="duplicate_label",
+                    severity="error",
+                    details=(
+                        f"h{label.horizon_days}: duplicate value at {label.ts.isoformat()}"
+                    ),
+                    ts=label.ts,
+                )
+            )
+        seen.add(key)
+
+        if int(label.ts.timestamp()) % RESOLUTION_SECONDS[resolution] != 0:
+            issues.append(
+                QualityIssue(
+                    symbol=symbol,
+                    resolution=resolution,
+                    issue_type="misaligned_timestamp",
+                    severity="warning",
+                    details=(
+                        f"h{label.horizon_days}: {label.ts.isoformat()} is not aligned "
+                        f"to {resolution}"
+                    ),
+                    ts=label.ts,
+                )
+            )
+
+        if label.horizon_days <= 0:
+            issues.append(
+                QualityIssue(
+                    symbol=symbol,
+                    resolution=resolution,
+                    issue_type="invalid_label_horizon",
+                    severity="error",
+                    details=f"invalid horizon {label.horizon_days} at {label.ts.isoformat()}",
+                    ts=label.ts,
+                )
+            )
+
+        if not math.isfinite(label.forward_return):
+            issues.append(
+                QualityIssue(
+                    symbol=symbol,
+                    resolution=resolution,
+                    issue_type="invalid_label_value",
+                    severity="error",
+                    details=(
+                        f"h{label.horizon_days}: non-finite return at {label.ts.isoformat()}"
+                    ),
+                    ts=label.ts,
+                )
+            )
+
+        if latest_ts is not None and label.horizon_days > 0:
+            target = label.ts + timedelta(days=label.horizon_days)
+            if target > latest_ts + step:
+                issues.append(
+                    QualityIssue(
+                        symbol=symbol,
+                        resolution=resolution,
+                        issue_type="label_unavailable",
+                        severity="error",
+                        details=(
+                            f"h{label.horizon_days}: {label.ts.isoformat()} needs a "
+                            f"candle through {target.isoformat()}"
+                        ),
+                        ts=label.ts,
+                    )
+                )
+        by_horizon.setdefault(label.horizon_days, []).append(label)
+
+    for horizon, values in sorted(by_horizon.items()):
+        issues.extend(
+            _timestamp_issues(
+                [label.ts for label in values],
+                symbol=symbol,
+                resolution=resolution,
+                max_gap_reports=max_gap_reports,
+                subject=f"h{horizon}",
+            )
+        )
+        if latest_ts is not None and horizon > 0:
+            expected_last = latest_ts - timedelta(days=horizon)
+            if values[-1].ts < expected_last - step:
+                issues.append(
+                    QualityIssue(
+                        symbol=symbol,
+                        resolution=resolution,
+                        issue_type="label_ends_early",
+                        severity="warning",
+                        details=(
+                            f"h{horizon}: last label is {values[-1].ts.isoformat()}, "
+                            f"expected near {expected_last.isoformat()}"
+                        ),
+                        ts=values[-1].ts,
+                    )
+                )
+
+    if expected_horizons:
+        missing = sorted(set(expected_horizons) - set(by_horizon))
+        if missing:
+            issues.append(
+                QualityIssue(
+                    symbol=symbol,
+                    resolution=resolution,
+                    issue_type="missing_label_horizon",
+                    severity="warning",
+                    details=f"missing horizons: {missing}",
+                )
+            )
+
+    return issues
+
+
+def check_storage_features(
+    storage: Storage,
+    *,
+    symbols: Sequence[str],
+    resolutions: Sequence[str],
+    venue: str = VENUE,
+    expected_horizons: Sequence[int] | None = None,
+) -> list[QualityIssue]:
+    issues: list[QualityIssue] = []
+    for symbol in symbols:
+        for resolution in resolutions:
+            candles = storage.read_candles(symbol, resolution, venue=venue)
+            features = storage.read_features(symbol, resolution, venue=venue)
+            labels = storage.read_labels(symbol, resolution, venue=venue)
+            issues.extend(
+                check_features(
+                    features,
+                    symbol=symbol,
+                    resolution=resolution,
+                    candle_timestamps=[candle.ts for candle in candles] or None,
+                    latest_ts=candles[-1].ts if candles else None,
+                )
+            )
+            issues.extend(
+                check_labels(
+                    labels,
+                    candles=candles,
+                    expected_horizons=expected_horizons,
+                    symbol=symbol,
+                    resolution=resolution,
                 )
             )
     return issues
