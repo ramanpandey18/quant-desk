@@ -27,6 +27,15 @@ def test_resolve_window_uses_years() -> None:
     assert (end - start).days >= 365
 
 
+def test_evaluate_parser_defaults() -> None:
+    args = build_parser().parse_args(["evaluate"])
+    assert args.horizon == 7
+    assert args.n_folds == 3
+    assert args.test_days == 30
+    assert args.min_train_days == 180
+    assert args.baselines == ["zero", "mean", "momentum"]
+
+
 def test_quality_parser_supports_derivative_dataset() -> None:
     args = build_parser().parse_args(
         ["quality", "--dataset", "derivatives", "--symbols", "BTCUSD"]

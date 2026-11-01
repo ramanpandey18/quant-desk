@@ -100,6 +100,16 @@ def test_funding_and_open_interest_roundtrip(tmp_path: Path) -> None:
         assert storage.open_interest_coverage()[0]["rows"] == 1
 
 
+def test_read_only_storage_opens_existing_database(tmp_path: Path) -> None:
+    path = tmp_path / "test.duckdb"
+    with Storage(path):
+        pass
+
+    with Storage(path, read_only=True) as storage:
+        assert storage.coverage() == []
+        assert storage.read_candles("BTCUSD", "1d") == []
+
+
 def test_instruments_and_parquet_export(tmp_path: Path) -> None:
     with Storage(tmp_path / "test.duckdb") as storage:
         storage.upsert_instruments(

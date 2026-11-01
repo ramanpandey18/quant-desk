@@ -2,9 +2,8 @@
 
 Research and recommendation engine for Delta Exchange India perpetual futures.
 
-**Status:** Phase 2A — point-in-time feature engineering, forward-return labels,
-feature/label quality checks, and wide training-dataset export on top of market data,
-free context data, Yahoo fallback history, and Delta-native funding/OI history.
+**Status:** Phase 3 — baseline walk-forward evaluation on top of point-in-time features,
+forward-return labels, feature/label quality checks, and wide training-dataset export.
 No signals, no execution, no trading keys.
 
 Quant Desk is a local research system. It collects public market data, validates it, and
@@ -109,6 +108,13 @@ quant-desk dataset
 quant-desk dataset --symbols BTCUSD ETHUSD --resolutions 4h --horizons 1 3 7
 ```
 
+Run the baseline walk-forward evaluation:
+
+```bash
+quant-desk evaluate --horizon 7
+quant-desk evaluate --horizon 1 --baselines zero mean momentum --n-folds 3
+```
+
 Export the DuckDB tables to Parquet:
 
 ```bash
@@ -128,6 +134,7 @@ quant-desk --config configs/universe.yaml export
 | `quant-desk derivatives` | Backfill Delta funding-rate and open-interest history. |
 | `quant-desk features` | Build point-in-time features and forward-return labels. |
 | `quant-desk dataset` | Export a wide feature/label Parquet dataset for modelling. |
+| `quant-desk evaluate` | Run time-based walk-forward baseline evaluation. |
 | `quant-desk fallback` | Backfill short histories from Yahoo Finance. |
 | `quant-desk quality` | Detect gaps, duplicates, and invalid values. Use `--dataset derivatives` for funding/OI, `--dataset features` for features/labels, `--dataset all` for everything, or `--venue yahoo` for fallback candles. |
 | `quant-desk context all` | Ingest all configured context sources. |
@@ -198,6 +205,11 @@ features, features that stop early, duplicate labels, invalid horizons, missing 
 and labels whose future candle is not available. `quant-desk dataset` pivots the long
 feature store into one row per symbol/timeframe/timestamp with feature columns and
 `label_ret_<horizon>d` columns, then writes Parquet.
+
+The evaluation harness uses expanding walk-forward folds. Training labels are purged so
+their forward horizon ends before each test window starts. It compares zero, historical
+mean, and momentum baselines and reports MAE, RMSE, directional accuracy, Pearson IC, and
+rank IC per fold and overall. This is a leakage-safe benchmark for the later model stage.
 
 Yahoo fallback candles are stored with `venue = 'yahoo'` and `source = 'yahoo_chart'`.
 They never overwrite Delta candles. Yahoo `1h` data is resampled into UTC-aligned 4h
@@ -272,8 +284,8 @@ quant-desk --data-dir /tmp/quant-desk-smoke coverage
 1. **Phase 0 — foundation:** scaffold, Delta ingestion, storage, quality checks. *(done)*
 2. **Phase 1 — context:** FRED, DeFiLlama, Fear & Greed, and RSS. *(done)*
 3. **Phase 1B — history and flow:** Yahoo fallback candles, Delta-native funding/OI history, and derivative quality checks *(done)*; external liquidation history not used.
-4. **Phase 2A — features:** point-in-time trend, volatility, funding, OI, macro, and sentiment features with forward-return labels, quality checks, and wide dataset export. *(in progress)*
-5. **Phase 3 — models:** baseline rules, walk-forward validation, calibrated probabilities.
+4. **Phase 2A — features:** point-in-time trend, volatility, funding, OI, macro, and sentiment features with forward-return labels, quality checks, and wide dataset export. *(done)*
+5. **Phase 3 — models:** time-based walk-forward baseline evaluation *(in progress)*, calibrated probabilities, then tree models.
 6. **Phase 4 — recommendations:** portfolio construction, risk limits, Telegram delivery.
 7. **Phase 5 — paper trading:** nightly 21:00 IST decisions, fill journal, evaluation.
 8. **Phase 6 — canary:** manual live execution with 5–10% of capital and hard kill switches.

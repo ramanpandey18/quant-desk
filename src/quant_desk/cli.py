@@ -17,6 +17,7 @@ from quant_desk.http import DeltaClient
 from quant_desk.ingestion.delta import DeltaIngestor
 from quant_desk.ingestion.yahoo import YahooIngestor
 from quant_desk.logging import configure_logging
+from quant_desk.modeling import BASELINES, Evaluation, evaluate_walk_forward
 from quant_desk.models import IngestResult, utc_now
 from quant_desk.quality import (
     check_storage,
@@ -128,7 +129,7 @@ def _print_label_coverage(rows: Sequence[dict[str, object]]) -> None:
 
 def _cmd_coverage(args: argparse.Namespace) -> int:
     settings = _settings_from_args(args)
-    with Storage(settings.duckdb_path) as storage:
+    with Storage(settings.duckdb_path, read_only=True) as storage:
         candles = storage.coverage()
         funding = storage.funding_coverage()
         open_interest = storage.open_interest_coverage()
@@ -155,7 +156,7 @@ def _cmd_coverage(args: argparse.Namespace) -> int:
 
 def _cmd_export(args: argparse.Namespace) -> int:
     settings = _settings_from_args(args)
-    with Storage(settings.duckdb_path) as storage:
+    with Storage(settings.duckdb_path, read_only=True) as storage:
         paths = storage.export_parquet(settings.parquet_dir)
     for path in paths:
         print(path)
@@ -279,7 +280,7 @@ def _cmd_dataset(args: argparse.Namespace) -> int:
         if args.output
         else settings.parquet_dir / "training_dataset.parquet"
     )
-    with Storage(settings.duckdb_path) as storage:
+    with Storage(settings.duckdb_path, read_only=True) as storage:
         path = storage.export_training_dataset(
             output,
             symbols=args.symbols,
@@ -287,6 +288,52 @@ def _cmd_dataset(args: argparse.Namespace) -> int:
             horizons=args.horizons,
         )
     print(path)
+    return 0
+
+
+def _format_metric(value: float | None) -> str:
+    return "-" if value is None else f"{value:.4f}"
+
+
+def _print_evaluations(results: Sequence[Evaluation]) -> None:
+    print(
+        f"{'FOLD':4} {'BASELINE':9} {'TRAIN':>8} {'TEST':>8} "
+        f"{'MAE':>8} {'RMSE':>8} {'DIR':>8} {'IC':>8} {'RANK_IC':>8}"
+    )
+    for result in results:
+        fold = "ALL" if result.fold is None else str(result.fold)
+        print(
+            f"{fold:4} {result.baseline:9} {result.train_rows:8d} {result.test_rows:8d} "
+            f"{_format_metric(result.mae):>8} {_format_metric(result.rmse):>8} "
+            f"{_format_metric(result.direction_accuracy):>8} "
+            f"{_format_metric(result.ic):>8} {_format_metric(result.rank_ic):>8}"
+        )
+
+
+def _cmd_evaluate(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    universe = load_universe(Path(args.config))
+    symbols = args.symbols or universe.symbol_names
+    resolutions = args.resolutions or universe.timeframes
+    with Storage(settings.duckdb_path, read_only=True) as storage:
+        columns, rows = storage.read_training_dataset(
+            symbols=symbols,
+            resolutions=resolutions,
+            horizons=[args.horizon],
+        )
+    results = evaluate_walk_forward(
+        columns,
+        rows,
+        horizon_days=args.horizon,
+        n_folds=args.n_folds,
+        test_days=args.test_days,
+        min_train_days=args.min_train_days,
+        baselines=args.baselines,
+    )
+    if not results:
+        print("no evaluation folds produced")
+        return 1
+    _print_evaluations(results)
     return 0
 
 
@@ -303,7 +350,7 @@ def _cmd_quality(args: argparse.Namespace) -> int:
     else:
         symbols = universe.symbol_names
     resolutions = args.resolutions or universe.timeframes
-    with Storage(settings.duckdb_path) as storage:
+    with Storage(settings.duckdb_path, read_only=not args.record) as storage:
         issues = []
         if args.dataset in ("candles", "all"):
             issues.extend(
@@ -380,7 +427,7 @@ def _cmd_context(args: argparse.Namespace) -> int:
     context_config = load_context_config(context_path)
 
     if args.context_command == "coverage":
-        with Storage(settings.duckdb_path) as storage:
+        with Storage(settings.duckdb_path, read_only=True) as storage:
             series = storage.context_coverage()
             news = storage.news_coverage()
         if not series and not news:
@@ -580,6 +627,40 @@ def build_parser() -> argparse.ArgumentParser:
         help="output Parquet path (default: <data-dir>/parquet/training_dataset.parquet)",
     )
 
+    evaluate = subparsers.add_parser(
+        "evaluate",
+        help="run time-based walk-forward baseline evaluation",
+    )
+    _add_common_overrides(evaluate)
+    evaluate.add_argument("--symbols", nargs="+", help="subset of universe symbols")
+    evaluate.add_argument(
+        "--resolutions",
+        nargs="+",
+        choices=sorted(SUPPORTED_RESOLUTIONS),
+        help="subset of timeframes",
+    )
+    evaluate.add_argument(
+        "--horizon",
+        type=int,
+        default=7,
+        help="forward-return horizon in days (default: 7)",
+    )
+    evaluate.add_argument(
+        "--baselines",
+        nargs="+",
+        choices=BASELINES,
+        default=list(BASELINES),
+        help="baselines to evaluate (default: all)",
+    )
+    evaluate.add_argument("--n-folds", type=int, default=3, help="walk-forward folds (default: 3)")
+    evaluate.add_argument("--test-days", type=int, default=30, help="test window days (default: 30)")
+    evaluate.add_argument(
+        "--min-train-days",
+        type=int,
+        default=180,
+        help="minimum expanding training history (default: 180)",
+    )
+
     quality = subparsers.add_parser("quality", help="run candle data-quality checks")
     _add_common_overrides(quality)
     quality.add_argument("--symbols", nargs="+", help="subset of universe symbols")
@@ -688,6 +769,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_features(args)
     if args.command == "dataset":
         return _cmd_dataset(args)
+    if args.command == "evaluate":
+        return _cmd_evaluate(args)
     if args.command == "quality":
         return _cmd_quality(args)
     if args.command == "fallback":

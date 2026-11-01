@@ -194,13 +194,15 @@ CREATE TABLE IF NOT EXISTS quality_issues (
 
 
 class Storage:
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str, *, read_only: bool = False) -> None:
         self.path = str(path)
+        self.read_only = read_only and self.path != ":memory:"
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self._con = duckdb.connect(self.path)
+        self._con = duckdb.connect(self.path, read_only=self.read_only)
         self._con.execute("SET TimeZone='UTC'")
-        self._con.execute(SCHEMA_SQL)
+        if not self.read_only:
+            self._con.execute(SCHEMA_SQL)
 
     def close(self) -> None:
         self._con.close()
@@ -616,6 +618,23 @@ class Storage:
                 AND f.ts = l.ts
             ORDER BY f.symbol, f.resolution, f.ts
         """
+
+    def read_training_dataset(
+        self,
+        *,
+        symbols: Sequence[str] | None = None,
+        resolutions: Sequence[str] | None = None,
+        horizons: Sequence[int] | None = None,
+    ) -> tuple[list[str], list[tuple[object, ...]]]:
+        cursor = self._con.execute(
+            self.training_dataset_sql(
+                symbols=symbols,
+                resolutions=resolutions,
+                horizons=horizons,
+            )
+        )
+        columns = [description[0] for description in cursor.description or []]
+        return columns, cursor.fetchall()
 
     def export_training_dataset(
         self,
