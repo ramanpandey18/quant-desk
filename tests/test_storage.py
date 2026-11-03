@@ -100,6 +100,13 @@ def test_funding_and_open_interest_roundtrip(tmp_path: Path) -> None:
         assert storage.open_interest_coverage()[0]["rows"] == 1
 
 
+def test_latest_closes(tmp_path: Path) -> None:
+    with Storage(tmp_path / "test.duckdb") as storage:
+        storage.upsert_candles([_candle(0, close=100.0), _candle(1, close=120.0)])
+        closes = storage.latest_closes(["BTCUSD"], ["1d"])
+        assert closes[("BTCUSD", "1d")] == 120.0
+
+
 def test_read_only_storage_opens_existing_database(tmp_path: Path) -> None:
     path = tmp_path / "test.duckdb"
     with Storage(path):

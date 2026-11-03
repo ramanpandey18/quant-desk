@@ -30,6 +30,7 @@ class Signal:
     horizon_days: int
     expected_return: float
     probability_up: float
+    atr_pct: float | None
     train_rows: int
 
 
@@ -97,6 +98,7 @@ def build_signals(
         for index, name in enumerate(columns)
         if name not in excluded_columns and not name.startswith("label_")
     ]
+    atr_index = columns.index("atr_pct_14") if "atr_pct_14" in columns else None
 
     by_resolution: dict[object, list[tuple[object, Sequence[object]]]] = defaultdict(list)
     for symbol, row in predict_rows:
@@ -165,6 +167,9 @@ def build_signals(
                     horizon_days=horizon_days,
                     expected_return=float(expected_return),
                     probability_up=float(probability_up),
+                    atr_pct=(
+                        _as_float(row[atr_index]) if atr_index is not None else None
+                    ),
                     train_rows=len(train_rows),
                 )
             )

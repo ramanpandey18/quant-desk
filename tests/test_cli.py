@@ -57,6 +57,15 @@ def test_signals_parser_defaults() -> None:
     assert args.gbm_iterations == 200
 
 
+def test_recommend_parser_defaults() -> None:
+    args = build_parser().parse_args(["recommend"])
+    assert args.capital == 100000.0
+    assert args.deployment == 0.05
+    assert args.max_positions == 3
+    assert args.max_total_loss == 0.02
+    assert args.decision_time.isoformat() == "15:30:00"
+
+
 def test_quality_parser_supports_derivative_dataset() -> None:
     args = build_parser().parse_args(
         ["quality", "--dataset", "derivatives", "--symbols", "BTCUSD"]

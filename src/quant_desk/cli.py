@@ -29,6 +29,12 @@ from quant_desk.modeling import (
     evaluate_walk_forward,
 )
 from quant_desk.models import IngestResult, utc_now
+from quant_desk.portfolio import (
+    Recommendation,
+    RiskConfig,
+    aggregate_signals,
+    build_recommendations,
+)
 from quant_desk.quality import (
     check_storage,
     check_storage_derivatives,
@@ -461,6 +467,74 @@ def _cmd_signals(args: argparse.Namespace) -> int:
         return 1
     signals.sort(key=lambda signal: signal.expected_return, reverse=True)
     _print_signals(signals)
+    return 0
+
+
+def _print_recommendations(recommendations: Sequence[Recommendation]) -> None:
+    print(
+        f"{'SYMBOL':10} {'SIDE':5} {'RES':4} {'ENTRY':>10} {'STOP':>10} "
+        f"{'TARGET':>10} {'STOP%':>7} {'NOTIONAL':>10} {'WEIGHT':>7} "
+        f"{'EXPECTED':>10} {'PROB_UP':>8}"
+    )
+    for recommendation in recommendations:
+        print(
+            f"{recommendation.symbol:10} {recommendation.side:5} "
+            f"{recommendation.resolution:4} {recommendation.entry:10.2f} "
+            f"{recommendation.stop:10.2f} {recommendation.target:10.2f} "
+            f"{recommendation.stop_pct:7.3f} {recommendation.notional:10.2f} "
+            f"{recommendation.weight:7.3f} {recommendation.expected_return:10.4f} "
+            f"{recommendation.probability_up:8.3f}"
+        )
+
+
+def _cmd_recommend(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    universe = load_universe(Path(args.config))
+    symbols = args.symbols or universe.symbol_names
+    resolutions = args.resolutions or universe.timeframes
+    with Storage(settings.duckdb_path, read_only=True) as storage:
+        columns, rows = storage.read_training_dataset(
+            symbols=symbols,
+            resolutions=resolutions,
+            horizons=[args.horizon],
+        )
+        closes = storage.latest_closes(symbols, resolutions)
+
+    signals = build_signals(
+        columns,
+        rows,
+        horizon_days=args.horizon,
+        decision_time_utc=args.decision_time,
+        min_train_rows=args.min_train_rows,
+        gbm_iterations=args.gbm_iterations,
+        gbm_learning_rate=args.gbm_learning_rate,
+        gbm_leaves=args.gbm_leaves,
+    )
+    if not signals:
+        print("no signals produced")
+        return 1
+
+    config = RiskConfig(
+        capital=args.capital,
+        deployment_fraction=args.deployment,
+        max_positions=args.max_positions,
+        max_asset_fraction=args.max_asset_fraction,
+        max_total_loss_fraction=args.max_total_loss,
+        min_expected_return=args.min_expected_return,
+        min_probability=args.min_probability,
+        atr_stop_multiple=args.atr_stop_multiple,
+        min_stop_pct=args.min_stop_pct,
+        max_stop_pct=args.max_stop_pct,
+    )
+    recommendations = build_recommendations(
+        aggregate_signals(signals),
+        closes,
+        config,
+    )
+    if not recommendations:
+        print("no recommendations: thresholds not met")
+        return 0
+    _print_recommendations(recommendations)
     return 0
 
 
@@ -904,6 +978,49 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"gradient-boosting max leaves (default: {DEFAULT_GBM_LEAVES})",
     )
 
+    recommend = subparsers.add_parser(
+        "recommend",
+        help="build risk-sized recommendations for the latest decision",
+    )
+    _add_common_overrides(recommend)
+    recommend.add_argument("--symbols", nargs="+", help="subset of universe symbols")
+    recommend.add_argument(
+        "--resolutions",
+        nargs="+",
+        choices=sorted(SUPPORTED_RESOLUTIONS),
+        help="subset of timeframes",
+    )
+    recommend.add_argument("--horizon", type=int, default=7, help="forward-return horizon in days")
+    recommend.add_argument(
+        "--decision-time",
+        type=_parse_decision_time,
+        default="21:00",
+        help="decision time in IST, HH:MM (default: 21:00)",
+    )
+    recommend.add_argument("--min-train-rows", type=int, default=200)
+    recommend.add_argument(
+        "--gbm-iterations", type=int, default=DEFAULT_GBM_ITERATIONS
+    )
+    recommend.add_argument(
+        "--gbm-learning-rate", type=float, default=DEFAULT_GBM_LEARNING_RATE
+    )
+    recommend.add_argument("--gbm-leaves", type=int, default=DEFAULT_GBM_LEAVES)
+    recommend.add_argument("--capital", type=float, default=100000.0)
+    recommend.add_argument(
+        "--deployment",
+        type=float,
+        default=0.05,
+        help="maximum gross notional as a fraction of capital (default: 0.05)",
+    )
+    recommend.add_argument("--max-positions", type=int, default=3)
+    recommend.add_argument("--max-asset-fraction", type=float, default=0.15)
+    recommend.add_argument("--max-total-loss", type=float, default=0.02)
+    recommend.add_argument("--min-expected-return", type=float, default=0.005)
+    recommend.add_argument("--min-probability", type=float, default=0.55)
+    recommend.add_argument("--atr-stop-multiple", type=float, default=2.0)
+    recommend.add_argument("--min-stop-pct", type=float, default=0.01)
+    recommend.add_argument("--max-stop-pct", type=float, default=0.15)
+
     quality = subparsers.add_parser("quality", help="run candle data-quality checks")
     _add_common_overrides(quality)
     quality.add_argument("--symbols", nargs="+", help="subset of universe symbols")
@@ -1018,6 +1135,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_diagnostics(args)
     if args.command == "signals":
         return _cmd_signals(args)
+    if args.command == "recommend":
+        return _cmd_recommend(args)
     if args.command == "quality":
         return _cmd_quality(args)
     if args.command == "fallback":

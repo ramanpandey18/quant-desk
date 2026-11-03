@@ -11,6 +11,7 @@ from typing import Any
 
 import duckdb
 
+from quant_desk.constants import VENUE
 from quant_desk.models import (
     Candle,
     ContextPoint,
@@ -725,6 +726,35 @@ class Storage:
             )
             for row in rows
         ]
+
+    def latest_closes(
+        self,
+        symbols: Sequence[str],
+        resolutions: Sequence[str],
+        *,
+        venue: str = VENUE,
+    ) -> dict[tuple[str, str], float]:
+        if not symbols or not resolutions:
+            return {}
+        symbol_sql = ", ".join(_sql_string(symbol) for symbol in symbols)
+        resolution_sql = ", ".join(_sql_string(resolution) for resolution in resolutions)
+        rows = self._con.execute(
+            f"""
+            SELECT symbol, resolution, close
+            FROM (
+                SELECT symbol, resolution, close,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY symbol, resolution ORDER BY ts DESC
+                       ) AS row_number
+                FROM candles
+                WHERE venue = ? AND symbol IN ({symbol_sql})
+                  AND resolution IN ({resolution_sql})
+            )
+            WHERE row_number = 1
+            """,
+            [venue],
+        ).fetchall()
+        return {(row[0], row[1]): float(row[2]) for row in rows}
 
     def read_candles(
         self,

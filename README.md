@@ -116,6 +116,7 @@ quant-desk evaluate --horizon 1 --baselines zero mean momentum --n-folds 3
 quant-desk evaluate --horizon 7 --decision-time all
 quant-desk diagnostics --horizon 7 --top 15
 quant-desk signals --horizon 7
+quant-desk recommend --horizon 7 --capital 100000
 ```
 
 Export the DuckDB tables to Parquet:
@@ -140,6 +141,7 @@ quant-desk --config configs/universe.yaml export
 | `quant-desk evaluate` | Run time-based walk-forward baseline evaluation. |
 | `quant-desk diagnostics` | Rank features by cross-sectional and time-series IC. |
 | `quant-desk signals` | Train on history and score the latest decision. |
+| `quant-desk recommend` | Build risk-sized recommendations from latest signals. |
 | `quant-desk fallback` | Backfill short histories from Yahoo Finance. |
 | `quant-desk quality` | Detect gaps, duplicates, and invalid values. Use `--dataset derivatives` for funding/OI, `--dataset features` for features/labels, `--dataset all` for everything, or `--venue yahoo` for fallback candles. |
 | `quant-desk context all` | Ingest all configured context sources. |
@@ -229,8 +231,13 @@ symbol/timeframe), with dispersion and sign-consistency columns to show stabilit
 
 `quant-desk signals` trains per timeframe on all history before the label-purge cutoff,
 then scores the latest 21:00 IST decision. It emits an expected forward return and a
-time-calibrated probability of a positive return for each symbol/timeframe. It does not
-size positions or place orders.
+time-calibrated probability of a positive return for each symbol/timeframe.
+
+`quant-desk recommend` blends 1d (70%) and 4h (30%) signals per symbol, selects at most
+three long/short candidates, and sizes them inside a gross deployment cap. It uses
+ATR-based stops, a 2R minimum target, a per-asset cap, and a total stop-risk cap. Defaults
+are conservative: 5% deployment, 15% max per asset, 2% max total stop risk, and a 0.5%
+minimum expected return. It prints manual recommendations only; it never places orders.
 
 Yahoo fallback candles are stored with `venue = 'yahoo'` and `source = 'yahoo_chart'`.
 They never overwrite Delta candles. Yahoo `1h` data is resampled into UTC-aligned 4h
@@ -307,6 +314,6 @@ quant-desk --data-dir /tmp/quant-desk-smoke coverage
 3. **Phase 1B — history and flow:** Yahoo fallback candles, Delta-native funding/OI history, and derivative quality checks *(done)*; external liquidation history not used.
 4. **Phase 2A — features:** point-in-time trend, volatility, funding, OI, macro, and sentiment features with forward-return labels, quality checks, and wide dataset export. *(done)*
 5. **Phase 3 — models:** time-based walk-forward baseline evaluation *(in progress)*, calibrated probabilities, then tree models.
-6. **Phase 4 — recommendations:** portfolio construction, risk limits, Telegram delivery.
+6. **Phase 4 — recommendations:** portfolio construction and risk limits *(in progress)*, then Telegram delivery.
 7. **Phase 5 — paper trading:** nightly 21:00 IST decisions, fill journal, evaluation.
 8. **Phase 6 — canary:** manual live execution with 5–10% of capital and hard kill switches.
