@@ -41,6 +41,14 @@ def test_evaluate_parser_defaults() -> None:
     assert args.gbm_leaves == 31
 
 
+def test_diagnostics_parser_defaults() -> None:
+    args = build_parser().parse_args(["diagnostics"])
+    assert args.horizon == 7
+    assert args.decision_time.isoformat() == "15:30:00"
+    assert args.min_obs == 3
+    assert args.top == 20
+
+
 def test_quality_parser_supports_derivative_dataset() -> None:
     args = build_parser().parse_args(
         ["quality", "--dataset", "derivatives", "--symbols", "BTCUSD"]

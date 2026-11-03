@@ -13,6 +13,7 @@ from quant_desk.constants import SUPPORTED_RESOLUTIONS
 from quant_desk.context.client import ContextClient
 from quant_desk.context.config import load_context_config
 from quant_desk.context.ingest import ContextIngestor
+from quant_desk.diagnostics import FeatureDiagnostic, feature_diagnostics
 from quant_desk.features import DEFAULT_HORIZONS, FeatureBuilder, FeatureBuildResult
 from quant_desk.http import DeltaClient
 from quant_desk.ingestion.delta import DeltaIngestor
@@ -363,6 +364,59 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         print("no evaluation folds produced")
         return 1
     _print_evaluations(results)
+    return 0
+
+
+def _print_diagnostics(results: Sequence[FeatureDiagnostic]) -> None:
+    print(
+        f"{'FEATURE':28} {'ROWS':>7} {'COVER':>7} "
+        f"{'XS_IC':>8} {'XS_STD':>8} {'XS_SIGN':>8} "
+        f"{'TS_IC':>8} {'TS_STD':>8} {'TS_SIGN':>8}"
+    )
+    for result in results:
+        print(
+            f"{result.feature:28} {result.samples:7d} {result.coverage:7.3f} "
+            f"{_format_metric(result.cross_sectional_ic):>8} "
+            f"{_format_metric(result.cross_sectional_std):>8} "
+            f"{_format_metric(result.cross_sectional_sign):>8} "
+            f"{_format_metric(result.time_series_ic):>8} "
+            f"{_format_metric(result.time_series_std):>8} "
+            f"{_format_metric(result.time_series_sign):>8}"
+        )
+
+
+def _cmd_diagnostics(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    universe = load_universe(Path(args.config))
+    symbols = args.symbols or universe.symbol_names
+    resolutions = args.resolutions or universe.timeframes
+    with Storage(settings.duckdb_path, read_only=True) as storage:
+        columns, rows = storage.read_training_dataset(
+            symbols=symbols,
+            resolutions=resolutions,
+            horizons=[args.horizon],
+        )
+    diagnostics = feature_diagnostics(
+        columns,
+        rows,
+        horizon_days=args.horizon,
+        decision_time_utc=args.decision_time,
+        min_obs=args.min_obs,
+    )
+    if not diagnostics:
+        print("no diagnostics produced")
+        return 1
+    diagnostics.sort(
+        key=lambda result: (
+            abs(result.cross_sectional_ic)
+            if result.cross_sectional_ic is not None
+            else -1.0
+        ),
+        reverse=True,
+    )
+    if args.top > 0:
+        diagnostics = diagnostics[: args.top]
+    _print_diagnostics(diagnostics)
     return 0
 
 
@@ -720,6 +774,43 @@ def build_parser() -> argparse.ArgumentParser:
         help="minimum expanding training history (default: 180)",
     )
 
+    diagnostics = subparsers.add_parser(
+        "diagnostics",
+        help="rank features by cross-sectional and time-series IC",
+    )
+    _add_common_overrides(diagnostics)
+    diagnostics.add_argument("--symbols", nargs="+", help="subset of universe symbols")
+    diagnostics.add_argument(
+        "--resolutions",
+        nargs="+",
+        choices=sorted(SUPPORTED_RESOLUTIONS),
+        help="subset of timeframes",
+    )
+    diagnostics.add_argument(
+        "--horizon",
+        type=int,
+        default=7,
+        help="forward-return horizon in days (default: 7)",
+    )
+    diagnostics.add_argument(
+        "--decision-time",
+        type=_parse_decision_time,
+        default="21:00",
+        help="decision time in IST, HH:MM (default: 21:00); use 'all' for every bar",
+    )
+    diagnostics.add_argument(
+        "--min-obs",
+        type=int,
+        default=3,
+        help="minimum observations per IC group (default: 3)",
+    )
+    diagnostics.add_argument(
+        "--top",
+        type=int,
+        default=20,
+        help="show top N features; 0 shows all (default: 20)",
+    )
+
     quality = subparsers.add_parser("quality", help="run candle data-quality checks")
     _add_common_overrides(quality)
     quality.add_argument("--symbols", nargs="+", help="subset of universe symbols")
@@ -830,6 +921,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_dataset(args)
     if args.command == "evaluate":
         return _cmd_evaluate(args)
+    if args.command == "diagnostics":
+        return _cmd_diagnostics(args)
     if args.command == "quality":
         return _cmd_quality(args)
     if args.command == "fallback":

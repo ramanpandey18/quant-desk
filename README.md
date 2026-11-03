@@ -114,6 +114,7 @@ Run the baseline walk-forward evaluation:
 quant-desk evaluate --horizon 7
 quant-desk evaluate --horizon 1 --baselines zero mean momentum --n-folds 3
 quant-desk evaluate --horizon 7 --decision-time all
+quant-desk diagnostics --horizon 7 --top 15
 ```
 
 Export the DuckDB tables to Parquet:
@@ -136,6 +137,7 @@ quant-desk --config configs/universe.yaml export
 | `quant-desk features` | Build point-in-time features and forward-return labels. |
 | `quant-desk dataset` | Export a wide feature/label Parquet dataset for modelling. |
 | `quant-desk evaluate` | Run time-based walk-forward baseline evaluation. |
+| `quant-desk diagnostics` | Rank features by cross-sectional and time-series IC. |
 | `quant-desk fallback` | Backfill short histories from Yahoo Finance. |
 | `quant-desk quality` | Detect gaps, duplicates, and invalid values. Use `--dataset derivatives` for funding/OI, `--dataset features` for features/labels, `--dataset all` for everything, or `--venue yahoo` for fallback candles. |
 | `quant-desk context all` | Ingest all configured context sources. |
@@ -218,6 +220,10 @@ By default, evaluation selects the latest bar closed before the 21:00 IST decisi
 close-to-close from each selected bar. Use `--decision-time all` to evaluate every bar,
 or pass another `HH:MM` IST value. Tune the tree model with `--gbm-iterations`,
 `--gbm-learning-rate`, and `--gbm-leaves`.
+
+`quant-desk diagnostics` ranks each feature by mean cross-sectional Spearman IC
+(across symbols at the same decision time) and by mean time-series IC (within each
+symbol/timeframe), with dispersion and sign-consistency columns to show stability.
 
 Yahoo fallback candles are stored with `venue = 'yahoo'` and `source = 'yahoo_chart'`.
 They never overwrite Delta candles. Yahoo `1h` data is resampled into UTC-aligned 4h
