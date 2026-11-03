@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+import math
+from datetime import UTC, datetime, time, timedelta
 
 import pytest
 
-from quant_desk.modeling import evaluate_walk_forward, make_folds
+from quant_desk.modeling import decision_timestamp, evaluate_walk_forward, make_folds
 
 
 def test_make_folds_purges_label_horizon() -> None:
@@ -71,3 +72,88 @@ def test_walk_forward_requires_known_baseline() -> None:
             horizon_days=1,
             baselines=("unknown",),
         )
+
+
+def test_decision_timestamp_uses_latest_closed_bar() -> None:
+    decision_time = time(15, 30)
+    assert decision_timestamp(
+        datetime(2026, 1, 1, 8, tzinfo=UTC), "4h", decision_time
+    ) == datetime(2026, 1, 1, 15, 30, tzinfo=UTC)
+    assert decision_timestamp(
+        datetime(2026, 1, 1, 12, tzinfo=UTC), "4h", decision_time
+    ) == datetime(2026, 1, 2, 15, 30, tzinfo=UTC)
+    assert decision_timestamp(
+        datetime(2026, 1, 1, tzinfo=UTC), "1d", decision_time
+    ) == datetime(2026, 1, 2, 15, 30, tzinfo=UTC)
+
+
+def test_decision_grid_keeps_one_row_per_resolution() -> None:
+    columns = ["symbol", "resolution", "ts", "ret_1d", "label_ret_1d"]
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    rows: list[tuple[object, ...]] = []
+    for day in range(400):
+        for hour in (0, 4, 8, 12, 16, 20):
+            ts = start + timedelta(days=day, hours=hour)
+            rows.append(("BTCUSD", "4h", ts, 0.01, 0.01))
+        ts = start + timedelta(days=day)
+        rows.append(("BTCUSD", "1d", ts, 0.01, 0.01))
+
+    results = evaluate_walk_forward(
+        columns,
+        rows,
+        horizon_days=1,
+        n_folds=1,
+        test_days=30,
+        min_train_days=180,
+        baselines=("zero",),
+        decision_time_utc=time(15, 30),
+    )
+
+    overall = [result for result in results if result.fold is None]
+    assert len(overall) == 1
+    assert overall[0].test_rows == 60
+
+
+def test_ridge_learns_linear_relation() -> None:
+    columns = [
+        "symbol",
+        "resolution",
+        "ts",
+        "signal_a",
+        "signal_b",
+        "label_ret_1d",
+    ]
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    rows: list[tuple[object, ...]] = []
+    for index in range(400):
+        first = math.sin(index / 10)
+        second = math.cos(index / 7)
+        label = 0.5 * first - 0.25 * second
+        rows.append(
+            (
+                "BTCUSD",
+                "1d",
+                start + timedelta(days=index),
+                first,
+                second,
+                label,
+            )
+        )
+
+    results = evaluate_walk_forward(
+        columns,
+        rows,
+        horizon_days=1,
+        n_folds=1,
+        test_days=30,
+        min_train_days=180,
+        baselines=("ridge",),
+        ridge_alpha=1e-6,
+    )
+
+    overall = [result for result in results if result.fold is None]
+    assert len(overall) == 1
+    assert overall[0].mae is not None
+    assert overall[0].mae < 1e-4
+    assert overall[0].ic is not None
+    assert overall[0].ic > 0.99

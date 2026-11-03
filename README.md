@@ -113,6 +113,7 @@ Run the baseline walk-forward evaluation:
 ```bash
 quant-desk evaluate --horizon 7
 quant-desk evaluate --horizon 1 --baselines zero mean momentum --n-folds 3
+quant-desk evaluate --horizon 7 --decision-time all
 ```
 
 Export the DuckDB tables to Parquet:
@@ -208,8 +209,14 @@ feature store into one row per symbol/timeframe/timestamp with feature columns a
 
 The evaluation harness uses expanding walk-forward folds. Training labels are purged so
 their forward horizon ends before each test window starts. It compares zero, historical
-mean, and momentum baselines and reports MAE, RMSE, directional accuracy, Pearson IC, and
-rank IC per fold and overall. This is a leakage-safe benchmark for the later model stage.
+mean, and momentum baselines plus a standardized ridge regression, and reports MAE, RMSE,
+directional accuracy, Pearson IC, and rank IC per fold and overall. This is a leakage-safe
+benchmark for the later model stage.
+
+By default, evaluation selects the latest bar closed before the 21:00 IST decision
+(15:30 UTC), keeping one 4h and one 1d row per symbol per decision. Labels stay
+close-to-close from each selected bar. Use `--decision-time all` to evaluate every bar,
+or pass another `HH:MM` IST value.
 
 Yahoo fallback candles are stored with `venue = 'yahoo'` and `source = 'yahoo_chart'`.
 They never overwrite Delta candles. Yahoo `1h` data is resampled into UTC-aligned 4h

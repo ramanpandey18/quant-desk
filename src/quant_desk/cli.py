@@ -4,8 +4,9 @@ import argparse
 import logging
 import sys
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from quant_desk.config import Settings, load_fallback_config, load_universe
 from quant_desk.constants import SUPPORTED_RESOLUTIONS
@@ -17,7 +18,12 @@ from quant_desk.http import DeltaClient
 from quant_desk.ingestion.delta import DeltaIngestor
 from quant_desk.ingestion.yahoo import YahooIngestor
 from quant_desk.logging import configure_logging
-from quant_desk.modeling import BASELINES, Evaluation, evaluate_walk_forward
+from quant_desk.modeling import (
+    BASELINES,
+    DEFAULT_RIDGE_ALPHA,
+    Evaluation,
+    evaluate_walk_forward,
+)
 from quant_desk.models import IngestResult, utc_now
 from quant_desk.quality import (
     check_storage,
@@ -34,6 +40,21 @@ def parse_when(value: str) -> datetime:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
     return parsed.astimezone(UTC)
+
+
+def _parse_decision_time(value: str) -> time | None:
+    if value.lower() == "all":
+        return None
+    try:
+        hour_text, minute_text = value.split(":", 1)
+        hour, minute = int(hour_text), int(minute_text)
+    except ValueError as exc:
+        raise ValueError("decision time must be HH:MM or 'all'") from exc
+    if not 0 <= hour < 24 or not 0 <= minute < 60:
+        raise ValueError("decision time must be HH:MM or 'all'")
+    local = datetime(2026, 1, 1, hour, minute, tzinfo=ZoneInfo("Asia/Kolkata"))
+    utc_value = local.astimezone(UTC)
+    return time(utc_value.hour, utc_value.minute)
 
 
 def resolve_window(
@@ -329,6 +350,8 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         test_days=args.test_days,
         min_train_days=args.min_train_days,
         baselines=args.baselines,
+        decision_time_utc=args.decision_time,
+        ridge_alpha=args.ridge_alpha,
     )
     if not results:
         print("no evaluation folds produced")
@@ -651,6 +674,18 @@ def build_parser() -> argparse.ArgumentParser:
         choices=BASELINES,
         default=list(BASELINES),
         help="baselines to evaluate (default: all)",
+    )
+    evaluate.add_argument(
+        "--decision-time",
+        type=_parse_decision_time,
+        default="21:00",
+        help="decision time in IST, HH:MM (default: 21:00); use 'all' for every bar",
+    )
+    evaluate.add_argument(
+        "--ridge-alpha",
+        type=float,
+        default=DEFAULT_RIDGE_ALPHA,
+        help=f"ridge regularization strength (default: {DEFAULT_RIDGE_ALPHA})",
     )
     evaluate.add_argument("--n-folds", type=int, default=3, help="walk-forward folds (default: 3)")
     evaluate.add_argument("--test-days", type=int, default=30, help="test window days (default: 30)")

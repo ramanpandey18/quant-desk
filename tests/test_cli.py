@@ -33,7 +33,9 @@ def test_evaluate_parser_defaults() -> None:
     assert args.n_folds == 3
     assert args.test_days == 30
     assert args.min_train_days == 180
-    assert args.baselines == ["zero", "mean", "momentum"]
+    assert args.baselines == ["zero", "mean", "momentum", "ridge"]
+    assert args.decision_time.isoformat() == "15:30:00"
+    assert args.ridge_alpha == 1.0
 
 
 def test_quality_parser_supports_derivative_dataset() -> None:

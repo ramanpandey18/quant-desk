@@ -7,7 +7,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 
-BASELINES = ("zero", "mean", "momentum")
+from quant_desk.constants import RESOLUTION_SECONDS
+
+BASELINES = ("zero", "mean", "momentum", "ridge")
+DEFAULT_RIDGE_ALPHA = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +74,43 @@ def make_folds(
             )
         )
     return folds
+
+
+def decision_timestamp(
+    bar_ts: datetime,
+    resolution: str,
+    decision_time_utc: time,
+) -> datetime:
+    if resolution not in RESOLUTION_SECONDS:
+        raise ValueError(f"unknown resolution: {resolution}")
+    bar_close = bar_ts + timedelta(seconds=RESOLUTION_SECONDS[resolution])
+    decision = datetime.combine(bar_close.date(), decision_time_utc, tzinfo=UTC)
+    if decision < bar_close:
+        decision += timedelta(days=1)
+    return decision
+
+
+def _select_decision_rows(
+    rows: Sequence[Sequence[object]],
+    *,
+    ts_index: int,
+    symbol_index: int,
+    resolution_index: int,
+    decision_time_utc: time,
+) -> tuple[list[Sequence[object]], list[datetime]]:
+    latest: dict[tuple[datetime, object, object], tuple[datetime, Sequence[object]]] = {}
+    for row in rows:
+        ts = _as_utc(row[ts_index])
+        decision = decision_timestamp(ts, str(row[resolution_index]), decision_time_utc)
+        key = (decision, row[symbol_index], row[resolution_index])
+        current = latest.get(key)
+        if current is None or ts > current[0]:
+            latest[key] = (ts, row)
+    ordered = sorted(latest.items(), key=lambda item: item[0][0])
+    return (
+        [item[1][1] for item in ordered],
+        [item[0][0] for item in ordered],
+    )
 
 
 def _column_index(columns: Sequence[str], name: str) -> int:
@@ -159,6 +199,106 @@ def _metrics(
     return len(pairs), mae, rmse, direction_accuracy, ic, rank_ic
 
 
+def _solve_linear_system(matrix: list[list[float]], vector: list[float]) -> list[float]:
+    size = len(vector)
+    augmented = [[*row[:], vector[index]] for index, row in enumerate(matrix)]
+    for column in range(size):
+        pivot_row = max(range(column, size), key=lambda row: abs(augmented[row][column]))
+        if abs(augmented[pivot_row][column]) < 1e-12:
+            return [0.0] * size
+        augmented[column], augmented[pivot_row] = augmented[pivot_row], augmented[column]
+        pivot = augmented[column][column]
+        for index in range(column, size + 1):
+            augmented[column][index] /= pivot
+        for row in range(size):
+            if row == column:
+                continue
+            factor = augmented[row][column]
+            if factor == 0.0:
+                continue
+            for index in range(column, size + 1):
+                augmented[row][index] -= factor * augmented[column][index]
+    return [augmented[index][size] for index in range(size)]
+
+
+def _ridge_predict(
+    train_rows: Sequence[Sequence[object]],
+    test_rows: Sequence[Sequence[object]],
+    *,
+    feature_indices: Sequence[int],
+    label_index: int,
+    alpha: float,
+) -> list[float | None]:
+    if not feature_indices:
+        return [None] * len(test_rows)
+    alpha = max(alpha, 1e-9)
+    means: list[float] = []
+    scales: list[float] = []
+    for feature_index in feature_indices:
+        values = [
+            value
+            for row in train_rows
+            if (value := _as_float(row[feature_index])) is not None
+        ]
+        if values:
+            mean = statistics.fmean(values)
+            scale = statistics.pstdev(values)
+            means.append(mean)
+            scales.append(scale if scale > 0.0 else 1.0)
+        else:
+            means.append(0.0)
+            scales.append(1.0)
+
+    labels = [
+        value
+        for row in train_rows
+        if (value := _as_float(row[label_index])) is not None
+    ]
+    if not labels:
+        return [None] * len(test_rows)
+    label_mean = statistics.fmean(labels)
+
+    size = len(feature_indices)
+    xtx = [[0.0] * size for _ in range(size)]
+    xty = [0.0] * size
+    for row in train_rows:
+        label = _as_float(row[label_index])
+        if label is None:
+            continue
+        features = [
+            (value - means[index]) / scales[index]
+            if (value := _as_float(row[feature_index])) is not None
+            else 0.0
+            for index, feature_index in enumerate(feature_indices)
+        ]
+        centered_label = label - label_mean
+        for left in range(size):
+            left_value = features[left]
+            xty[left] += left_value * centered_label
+            for right in range(left, size):
+                xtx[left][right] += left_value * features[right]
+
+    for left in range(size):
+        for right in range(left):
+            xtx[left][right] = xtx[right][left]
+        xtx[left][left] += alpha
+    coefficients = _solve_linear_system(xtx, xty)
+
+    predictions: list[float | None] = []
+    for row in test_rows:
+        features = [
+            (value - means[index]) / scales[index]
+            if (value := _as_float(row[feature_index])) is not None
+            else 0.0
+            for index, feature_index in enumerate(feature_indices)
+        ]
+        predictions.append(
+            label_mean
+            + sum(coefficient * feature for coefficient, feature in zip(coefficients, features, strict=True))
+        )
+    return predictions
+
+
 def _predict_mean(
     train_rows: Sequence[Sequence[object]],
     test_rows: Sequence[Sequence[object]],
@@ -203,6 +343,8 @@ def evaluate_walk_forward(
     test_days: int = 30,
     min_train_days: int = 180,
     baselines: Sequence[str] = BASELINES,
+    decision_time_utc: time | None = None,
+    ridge_alpha: float = DEFAULT_RIDGE_ALPHA,
 ) -> list[Evaluation]:
     unknown = sorted(set(baselines) - set(BASELINES))
     if unknown:
@@ -225,8 +367,20 @@ def evaluate_walk_forward(
         for row in rows
     ]
 
+    if decision_time_utc is None:
+        timed_rows = [(row[ts_index], row) for row in rows]
+    else:
+        selected_rows, decision_times = _select_decision_rows(
+            rows,
+            ts_index=ts_index,
+            symbol_index=symbol_index,
+            resolution_index=resolution_index,
+            decision_time_utc=decision_time_utc,
+        )
+        timed_rows = list(zip(decision_times, selected_rows, strict=True))
+
     folds = make_folds(
-        [row[ts_index] for row in rows],
+        [timestamp for timestamp, _ in timed_rows],
         horizon_days=horizon_days,
         n_folds=n_folds,
         test_days=test_days,
@@ -234,6 +388,13 @@ def evaluate_walk_forward(
     )
     if not folds:
         return []
+
+    excluded_columns = {"venue", "symbol", "resolution", "ts"}
+    feature_indices = [
+        index
+        for index, name in enumerate(columns)
+        if name not in excluded_columns and not name.startswith("label_")
+    ]
 
     results: list[Evaluation] = []
     overall_truth: dict[str, list[float]] = defaultdict(list)
@@ -243,14 +404,14 @@ def evaluate_walk_forward(
     for fold in folds:
         train_rows = [
             row
-            for row in rows
-            if fold.train_start <= row[ts_index] <= fold.train_end
+            for timestamp, row in timed_rows
+            if fold.train_start <= timestamp <= fold.train_end
             and _as_float(row[label_index]) is not None
         ]
         test_rows = [
             row
-            for row in rows
-            if fold.test_start <= row[ts_index] <= fold.test_end
+            for timestamp, row in timed_rows
+            if fold.test_start <= timestamp <= fold.test_end
             and _as_float(row[label_index]) is not None
         ]
         if not train_rows or not test_rows:
@@ -268,6 +429,14 @@ def evaluate_walk_forward(
                     symbol_index=symbol_index,
                     resolution_index=resolution_index,
                     label_index=label_index,
+                )
+            elif baseline == "ridge":
+                predictions = _ridge_predict(
+                    train_rows,
+                    test_rows,
+                    feature_indices=feature_indices,
+                    label_index=label_index,
+                    alpha=ridge_alpha,
                 )
             else:
                 assert momentum_index is not None
