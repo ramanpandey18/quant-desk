@@ -34,6 +34,7 @@ from quant_desk.quality import (
     check_storage_derivatives,
     check_storage_features,
 )
+from quant_desk.signals import Signal, build_signals
 from quant_desk.storage import Storage
 
 logger = logging.getLogger(__name__)
@@ -417,6 +418,49 @@ def _cmd_diagnostics(args: argparse.Namespace) -> int:
     if args.top > 0:
         diagnostics = diagnostics[: args.top]
     _print_diagnostics(diagnostics)
+    return 0
+
+
+def _print_signals(signals: Sequence[Signal]) -> None:
+    print(
+        f"{'SYMBOL':10} {'RES':4} {'DECISION':19} {'H':>2} "
+        f"{'EXPECTED':>10} {'PROB_UP':>8} {'TRAIN':>7}"
+    )
+    for signal in signals:
+        print(
+            f"{signal.symbol:10} {signal.resolution:4} "
+            f"{signal.decision_ts.strftime('%Y-%m-%d %H:%M:%S'):19} "
+            f"{signal.horizon_days:2d} {signal.expected_return:10.4f} "
+            f"{signal.probability_up:8.3f} {signal.train_rows:7d}"
+        )
+
+
+def _cmd_signals(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    universe = load_universe(Path(args.config))
+    symbols = args.symbols or universe.symbol_names
+    resolutions = args.resolutions or universe.timeframes
+    with Storage(settings.duckdb_path, read_only=True) as storage:
+        columns, rows = storage.read_training_dataset(
+            symbols=symbols,
+            resolutions=resolutions,
+            horizons=[args.horizon],
+        )
+    signals = build_signals(
+        columns,
+        rows,
+        horizon_days=args.horizon,
+        decision_time_utc=args.decision_time,
+        min_train_rows=args.min_train_rows,
+        gbm_iterations=args.gbm_iterations,
+        gbm_learning_rate=args.gbm_learning_rate,
+        gbm_leaves=args.gbm_leaves,
+    )
+    if not signals:
+        print("no signals produced")
+        return 1
+    signals.sort(key=lambda signal: signal.expected_return, reverse=True)
+    _print_signals(signals)
     return 0
 
 
@@ -811,6 +855,55 @@ def build_parser() -> argparse.ArgumentParser:
         help="show top N features; 0 shows all (default: 20)",
     )
 
+    signals = subparsers.add_parser(
+        "signals",
+        help="train on history and score the latest decision",
+    )
+    _add_common_overrides(signals)
+    signals.add_argument("--symbols", nargs="+", help="subset of universe symbols")
+    signals.add_argument(
+        "--resolutions",
+        nargs="+",
+        choices=sorted(SUPPORTED_RESOLUTIONS),
+        help="subset of timeframes",
+    )
+    signals.add_argument(
+        "--horizon",
+        type=int,
+        default=7,
+        help="forward-return horizon in days (default: 7)",
+    )
+    signals.add_argument(
+        "--decision-time",
+        type=_parse_decision_time,
+        default="21:00",
+        help="decision time in IST, HH:MM (default: 21:00); use 'all' for every bar",
+    )
+    signals.add_argument(
+        "--min-train-rows",
+        type=int,
+        default=200,
+        help="minimum training rows per resolution (default: 200)",
+    )
+    signals.add_argument(
+        "--gbm-iterations",
+        type=int,
+        default=DEFAULT_GBM_ITERATIONS,
+        help=f"gradient-boosting iterations (default: {DEFAULT_GBM_ITERATIONS})",
+    )
+    signals.add_argument(
+        "--gbm-learning-rate",
+        type=float,
+        default=DEFAULT_GBM_LEARNING_RATE,
+        help=f"gradient-boosting learning rate (default: {DEFAULT_GBM_LEARNING_RATE})",
+    )
+    signals.add_argument(
+        "--gbm-leaves",
+        type=int,
+        default=DEFAULT_GBM_LEAVES,
+        help=f"gradient-boosting max leaves (default: {DEFAULT_GBM_LEAVES})",
+    )
+
     quality = subparsers.add_parser("quality", help="run candle data-quality checks")
     _add_common_overrides(quality)
     quality.add_argument("--symbols", nargs="+", help="subset of universe symbols")
@@ -923,6 +1016,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_evaluate(args)
     if args.command == "diagnostics":
         return _cmd_diagnostics(args)
+    if args.command == "signals":
+        return _cmd_signals(args)
     if args.command == "quality":
         return _cmd_quality(args)
     if args.command == "fallback":
