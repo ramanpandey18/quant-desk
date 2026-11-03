@@ -119,6 +119,14 @@ quant-desk signals --horizon 7
 quant-desk recommend --horizon 7 --capital 100000
 ```
 
+Send the recommendation summary to Telegram:
+
+```bash
+export QUANT_DESK_TELEGRAM_BOT_TOKEN=...
+export QUANT_DESK_TELEGRAM_CHAT_ID=...
+quant-desk recommend --horizon 7 --notify
+```
+
 Export the DuckDB tables to Parquet:
 
 ```bash
@@ -239,6 +247,10 @@ ATR-based stops, a 2R minimum target, a per-asset cap, and a total stop-risk cap
 are conservative: 5% deployment, 15% max per asset, 2% max total stop risk, and a 0.5%
 minimum expected return. It prints manual recommendations only; it never places orders.
 
+`--notify` sends the same summary to Telegram when
+`QUANT_DESK_TELEGRAM_BOT_TOKEN` and `QUANT_DESK_TELEGRAM_CHAT_ID` are configured. A
+no-trade decision is also sent so the nightly run is explicit.
+
 Yahoo fallback candles are stored with `venue = 'yahoo'` and `source = 'yahoo_chart'`.
 They never overwrite Delta candles. Yahoo `1h` data is resampled into UTC-aligned 4h
 bars; `1d` data is stored directly. Yahoo caps `1h` history at roughly 720 days.
@@ -314,6 +326,6 @@ quant-desk --data-dir /tmp/quant-desk-smoke coverage
 3. **Phase 1B — history and flow:** Yahoo fallback candles, Delta-native funding/OI history, and derivative quality checks *(done)*; external liquidation history not used.
 4. **Phase 2A — features:** point-in-time trend, volatility, funding, OI, macro, and sentiment features with forward-return labels, quality checks, and wide dataset export. *(done)*
 5. **Phase 3 — models:** time-based walk-forward baseline evaluation *(in progress)*, calibrated probabilities, then tree models.
-6. **Phase 4 — recommendations:** portfolio construction and risk limits *(in progress)*, then Telegram delivery.
+6. **Phase 4 — recommendations:** portfolio construction, risk limits, and Telegram delivery. *(done)*
 7. **Phase 5 — paper trading:** nightly 21:00 IST decisions, fill journal, evaluation.
 8. **Phase 6 — canary:** manual live execution with 5–10% of capital and hard kill switches.

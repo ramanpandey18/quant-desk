@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     context_request_pause_seconds: float = 0.2
     log_level: str = "INFO"
     user_agent: str = "quant-desk/0.2.0"
+    telegram_api_base_url: str = "https://api.telegram.org"
+    telegram_bot_token: str | None = None
+    telegram_chat_id: str | None = None
+    telegram_timeout_seconds: float = 20.0
 
     @field_validator("delta_base_url")
     @classmethod

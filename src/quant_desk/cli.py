@@ -8,6 +8,8 @@ from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import httpx
+
 from quant_desk.config import Settings, load_fallback_config, load_universe
 from quant_desk.constants import SUPPORTED_RESOLUTIONS
 from quant_desk.context.client import ContextClient
@@ -29,6 +31,7 @@ from quant_desk.modeling import (
     evaluate_walk_forward,
 )
 from quant_desk.models import IngestResult, utc_now
+from quant_desk.notifications import format_recommendations, send_telegram
 from quant_desk.portfolio import (
     Recommendation,
     RiskConfig,
@@ -487,6 +490,34 @@ def _print_recommendations(recommendations: Sequence[Recommendation]) -> None:
         )
 
 
+def _notify_recommendations(
+    settings: Settings,
+    recommendations: Sequence[Recommendation],
+    *,
+    horizon_days: int,
+) -> int:
+    if not settings.telegram_bot_token or not settings.telegram_chat_id:
+        print("telegram is not configured")
+        return 1
+    text = format_recommendations(
+        recommendations,
+        title=f"Quant Desk {horizon_days}d recommendations",
+    )
+    try:
+        send_telegram(
+            text,
+            bot_token=settings.telegram_bot_token,
+            chat_id=settings.telegram_chat_id,
+            api_base_url=settings.telegram_api_base_url,
+            timeout_seconds=settings.telegram_timeout_seconds,
+        )
+    except (httpx.HTTPError, ValueError) as exc:
+        print(f"telegram notification failed: {exc}")
+        return 1
+    print("telegram notification sent")
+    return 0
+
+
 def _cmd_recommend(args: argparse.Namespace) -> int:
     settings = _settings_from_args(args)
     universe = load_universe(Path(args.config))
@@ -533,8 +564,20 @@ def _cmd_recommend(args: argparse.Namespace) -> int:
     )
     if not recommendations:
         print("no recommendations: thresholds not met")
+        if args.notify:
+            return _notify_recommendations(
+                settings,
+                recommendations,
+                horizon_days=args.horizon,
+            )
         return 0
     _print_recommendations(recommendations)
+    if args.notify:
+        return _notify_recommendations(
+            settings,
+            recommendations,
+            horizon_days=args.horizon,
+        )
     return 0
 
 
@@ -1020,6 +1063,11 @@ def build_parser() -> argparse.ArgumentParser:
     recommend.add_argument("--atr-stop-multiple", type=float, default=2.0)
     recommend.add_argument("--min-stop-pct", type=float, default=0.01)
     recommend.add_argument("--max-stop-pct", type=float, default=0.15)
+    recommend.add_argument(
+        "--notify",
+        action="store_true",
+        help="send the recommendation summary to Telegram",
+    )
 
     quality = subparsers.add_parser("quality", help="run candle data-quality checks")
     _add_common_overrides(quality)
