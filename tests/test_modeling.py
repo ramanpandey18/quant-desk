@@ -114,6 +114,53 @@ def test_decision_grid_keeps_one_row_per_resolution() -> None:
     assert overall[0].test_rows == 60
 
 
+def test_gbm_learns_nonlinear_relation() -> None:
+    columns = [
+        "symbol",
+        "resolution",
+        "ts",
+        "signal_a",
+        "signal_b",
+        "label_ret_1d",
+    ]
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    rows: list[tuple[object, ...]] = []
+    for index in range(400):
+        first = math.sin(index / 10)
+        second = math.cos(index / 7)
+        label = 2.0 * first * first - 0.5 * second
+        rows.append(
+            (
+                "BTCUSD",
+                "1d",
+                start + timedelta(days=index),
+                first,
+                second,
+                label,
+            )
+        )
+
+    results = evaluate_walk_forward(
+        columns,
+        rows,
+        horizon_days=1,
+        n_folds=1,
+        test_days=30,
+        min_train_days=180,
+        baselines=("gbm",),
+        gbm_iterations=100,
+        gbm_learning_rate=0.1,
+        gbm_leaves=15,
+    )
+
+    overall = [result for result in results if result.fold is None]
+    assert len(overall) == 1
+    assert overall[0].mae is not None
+    assert overall[0].mae < 0.1
+    assert overall[0].ic is not None
+    assert overall[0].ic > 0.9
+
+
 def test_ridge_learns_linear_relation() -> None:
     columns = [
         "symbol",

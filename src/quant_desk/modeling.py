@@ -7,10 +7,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 
+import numpy as np
+from sklearn.ensemble import HistGradientBoostingRegressor
+
 from quant_desk.constants import RESOLUTION_SECONDS
 
-BASELINES = ("zero", "mean", "momentum", "ridge")
+BASELINES = ("zero", "mean", "momentum", "ridge", "gbm")
 DEFAULT_RIDGE_ALPHA = 1.0
+DEFAULT_GBM_ITERATIONS = 200
+DEFAULT_GBM_LEARNING_RATE = 0.05
+DEFAULT_GBM_LEAVES = 31
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,6 +305,57 @@ def _ridge_predict(
     return predictions
 
 
+def _matrix(
+    rows: Sequence[Sequence[object]],
+    feature_indices: Sequence[int],
+) -> np.ndarray:
+    return np.array(
+        [
+            [
+                value if (value := _as_float(row[index])) is not None else np.nan
+                for index in feature_indices
+            ]
+            for row in rows
+        ],
+        dtype=float,
+    )
+
+
+def _gbm_predict(
+    train_rows: Sequence[Sequence[object]],
+    test_rows: Sequence[Sequence[object]],
+    *,
+    feature_indices: Sequence[int],
+    label_index: int,
+    max_iter: int,
+    learning_rate: float,
+    max_leaf_nodes: int,
+) -> list[float | None]:
+    if not feature_indices:
+        return [None] * len(test_rows)
+    labels = np.array(
+        [
+            value if (value := _as_float(row[label_index])) is not None else np.nan
+            for row in train_rows
+        ],
+        dtype=float,
+    )
+    valid = ~np.isnan(labels)
+    if not valid.any():
+        return [None] * len(test_rows)
+    model = HistGradientBoostingRegressor(
+        loss="squared_error",
+        max_iter=max_iter,
+        learning_rate=learning_rate,
+        max_leaf_nodes=max_leaf_nodes,
+        l2_regularization=1.0,
+        random_state=42,
+    )
+    model.fit(_matrix(train_rows, feature_indices)[valid], labels[valid])
+    predictions = model.predict(_matrix(test_rows, feature_indices))
+    return [float(value) for value in predictions]
+
+
 def _predict_mean(
     train_rows: Sequence[Sequence[object]],
     test_rows: Sequence[Sequence[object]],
@@ -345,6 +402,9 @@ def evaluate_walk_forward(
     baselines: Sequence[str] = BASELINES,
     decision_time_utc: time | None = None,
     ridge_alpha: float = DEFAULT_RIDGE_ALPHA,
+    gbm_iterations: int = DEFAULT_GBM_ITERATIONS,
+    gbm_learning_rate: float = DEFAULT_GBM_LEARNING_RATE,
+    gbm_leaves: int = DEFAULT_GBM_LEAVES,
 ) -> list[Evaluation]:
     unknown = sorted(set(baselines) - set(BASELINES))
     if unknown:
@@ -437,6 +497,16 @@ def evaluate_walk_forward(
                     feature_indices=feature_indices,
                     label_index=label_index,
                     alpha=ridge_alpha,
+                )
+            elif baseline == "gbm":
+                predictions = _gbm_predict(
+                    train_rows,
+                    test_rows,
+                    feature_indices=feature_indices,
+                    label_index=label_index,
+                    max_iter=gbm_iterations,
+                    learning_rate=gbm_learning_rate,
+                    max_leaf_nodes=gbm_leaves,
                 )
             else:
                 assert momentum_index is not None

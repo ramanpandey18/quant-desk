@@ -20,6 +20,9 @@ from quant_desk.ingestion.yahoo import YahooIngestor
 from quant_desk.logging import configure_logging
 from quant_desk.modeling import (
     BASELINES,
+    DEFAULT_GBM_ITERATIONS,
+    DEFAULT_GBM_LEARNING_RATE,
+    DEFAULT_GBM_LEAVES,
     DEFAULT_RIDGE_ALPHA,
     Evaluation,
     evaluate_walk_forward,
@@ -352,6 +355,9 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         baselines=args.baselines,
         decision_time_utc=args.decision_time,
         ridge_alpha=args.ridge_alpha,
+        gbm_iterations=args.gbm_iterations,
+        gbm_learning_rate=args.gbm_learning_rate,
+        gbm_leaves=args.gbm_leaves,
     )
     if not results:
         print("no evaluation folds produced")
@@ -686,6 +692,24 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=DEFAULT_RIDGE_ALPHA,
         help=f"ridge regularization strength (default: {DEFAULT_RIDGE_ALPHA})",
+    )
+    evaluate.add_argument(
+        "--gbm-iterations",
+        type=int,
+        default=DEFAULT_GBM_ITERATIONS,
+        help=f"gradient-boosting iterations (default: {DEFAULT_GBM_ITERATIONS})",
+    )
+    evaluate.add_argument(
+        "--gbm-learning-rate",
+        type=float,
+        default=DEFAULT_GBM_LEARNING_RATE,
+        help=f"gradient-boosting learning rate (default: {DEFAULT_GBM_LEARNING_RATE})",
+    )
+    evaluate.add_argument(
+        "--gbm-leaves",
+        type=int,
+        default=DEFAULT_GBM_LEAVES,
+        help=f"gradient-boosting max leaves (default: {DEFAULT_GBM_LEAVES})",
     )
     evaluate.add_argument("--n-folds", type=int, default=3, help="walk-forward folds (default: 3)")
     evaluate.add_argument("--test-days", type=int, default=30, help="test window days (default: 30)")
