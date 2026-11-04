@@ -151,3 +151,15 @@ def test_quality_parser_supports_derivative_dataset() -> None:
     )
     assert args.dataset == "derivatives"
     assert args.symbols == ["BTCUSD"]
+
+
+def test_nightly_parser_defaults() -> None:
+    args = build_parser().parse_args(["nightly"])
+    assert args.refresh_days == 30
+    assert args.horizon == 7
+    assert args.decision_time.isoformat() == "15:30:00"
+    assert args.save is True
+    assert args.ingest_context is True
+    assert args.notify is False
+    assert args.fee_bps == 5.0
+    assert args.slippage_bps == 3.0

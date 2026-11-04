@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import html
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import httpx
 
 from quant_desk.portfolio import Recommendation
+
+if TYPE_CHECKING:
+    from quant_desk.nightly import NightlyResult
 
 
 def format_recommendations(
@@ -43,6 +47,41 @@ def format_recommendations(
         )
     lines.append("")
     lines.append("Manual execution only. No orders were placed.")
+    return "\n".join(lines)
+
+
+def format_nightly_summary(result: NightlyResult) -> str:
+    lines = [
+        f"<b>Quant Desk nightly: {html.escape(result.status)}</b>",
+        f"Run: {html.escape(result.run_id)}",
+        f"Window: {result.refresh_start:%Y-%m-%d %H:%M} -> "
+        f"{result.refresh_end:%Y-%m-%d %H:%M} UTC",
+        f"Signals: {result.signals} | Recommendations: {len(result.recommendations)} | "
+        f"Saved: {result.saved}",
+        f"Paper: {result.paper_evaluated} evaluated | "
+        f"{result.paper_skipped} waiting",
+    ]
+    if result.paper_stats.closed:
+        lines.append(
+            f"Paper closed: {result.paper_stats.closed} | "
+            f"win rate {result.paper_stats.win_rate:.1%} | "
+            f"net avg {result.paper_stats.average_return:.2%} | "
+            f"total R {result.paper_stats.total_r:.2f}"
+        )
+    if result.error:
+        lines.append(f"Error: {html.escape(result.error)}")
+    if result.warnings:
+        lines.append("")
+        lines.append("<b>Warnings</b>")
+        lines.extend(f"- {html.escape(warning)}" for warning in result.warnings[:8])
+        if len(result.warnings) > 8:
+            lines.append(f"- ... {len(result.warnings) - 8} more")
+    lines.append("")
+    if result.recommendations:
+        lines.append(format_recommendations(result.recommendations, title="Recommendations"))
+    else:
+        lines.append("No trades: thresholds not met.")
+        lines.append("Manual execution only.")
     return "\n".join(lines)
 
 

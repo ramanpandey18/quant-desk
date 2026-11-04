@@ -42,7 +42,17 @@ from quant_desk.modeling import (
     evaluate_walk_forward,
 )
 from quant_desk.models import IngestResult, PaperRecommendation, utc_now
-from quant_desk.notifications import format_recommendations, send_telegram
+from quant_desk.nightly import (
+    NightlyLockError,
+    NightlyResult,
+    nightly_lock,
+    run_nightly,
+)
+from quant_desk.notifications import (
+    format_nightly_summary,
+    format_recommendations,
+    send_telegram,
+)
 from quant_desk.onboarding import (
     OnboardResult,
     onboard_asset,
@@ -543,21 +553,11 @@ def _print_recommendations(recommendations: Sequence[Recommendation]) -> None:
         )
 
 
-def _notify_recommendations(
-    settings: Settings,
-    recommendations: Sequence[Recommendation],
-    *,
-    horizon_days: int,
-    quiet: bool = False,
-) -> int:
+def _send_telegram_text(settings: Settings, text: str, *, quiet: bool = False) -> int:
     stream = sys.stderr if quiet else sys.stdout
     if not settings.telegram_bot_token or not settings.telegram_chat_id:
         print("telegram is not configured", file=stream)
         return 1
-    text = format_recommendations(
-        recommendations,
-        title=f"Quant Desk {horizon_days}d recommendations",
-    )
     try:
         send_telegram(
             text,
@@ -571,6 +571,20 @@ def _notify_recommendations(
         return 1
     print("telegram notification sent", file=stream)
     return 0
+
+
+def _notify_recommendations(
+    settings: Settings,
+    recommendations: Sequence[Recommendation],
+    *,
+    horizon_days: int,
+    quiet: bool = False,
+) -> int:
+    text = format_recommendations(
+        recommendations,
+        title=f"Quant Desk {horizon_days}d recommendations",
+    )
+    return _send_telegram_text(settings, text, quiet=quiet)
 
 
 def _cmd_recommend(args: argparse.Namespace) -> int:
@@ -970,6 +984,91 @@ def _cmd_paper(args: argparse.Namespace) -> int:
     if args.paper_command == "evaluate":
         return _cmd_paper_evaluate(args)
     raise ValueError(f"unknown paper command: {args.paper_command}")
+
+
+def _print_nightly(result: NightlyResult) -> None:
+    print(f"nightly {result.status} | run {result.run_id}")
+    print(
+        f"window {result.refresh_start.isoformat()} -> {result.refresh_end.isoformat()}"
+    )
+    print(
+        f"signals {result.signals} | recommendations {len(result.recommendations)} | "
+        f"saved {result.saved}"
+    )
+    print(
+        f"paper evaluated {result.paper_evaluated} | waiting {result.paper_skipped} | "
+        f"closed {result.paper_stats.closed}"
+    )
+    if result.recommendations:
+        _print_recommendations(list(result.recommendations))
+    else:
+        print("no recommendations: thresholds not met")
+    if result.error:
+        print(f"error: {result.error}")
+    if result.warnings:
+        print("warnings:")
+        for warning in result.warnings:
+            print(f"  - {warning}")
+
+
+def _cmd_nightly(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    universe = load_universe(Path(args.config))
+    risk = _risk_config_from_args(args)
+    try:
+        with (
+            nightly_lock(settings.data_dir / "nightly.lock"),
+            DeltaClient(
+                settings.delta_base_url,
+                timeout_seconds=settings.delta_timeout_seconds,
+                max_retries=settings.delta_max_retries,
+                pause_seconds=settings.delta_request_pause_seconds,
+                user_agent=settings.user_agent,
+            ) as client,
+            Storage(settings.duckdb_path) as storage,
+        ):
+            result = run_nightly(
+                client,
+                storage,
+                universe,
+                settings,
+                refresh_days=args.refresh_days,
+                horizon_days=args.horizon,
+                decision_time_utc=args.decision_time,
+                min_train_rows=args.min_train_rows,
+                gbm_iterations=args.gbm_iterations,
+                gbm_learning_rate=args.gbm_learning_rate,
+                gbm_leaves=args.gbm_leaves,
+                risk=risk,
+                save=args.save,
+                ingest_context=args.ingest_context,
+                context_config_path=(
+                    Path(args.context_config)
+                    if getattr(args, "context_config", None)
+                    else None
+                ),
+                fee_bps=args.fee_bps,
+                slippage_bps=args.slippage_bps,
+            )
+    except NightlyLockError as exc:
+        print(str(exc), file=sys.stderr)
+        if args.notify:
+            _send_telegram_text(
+                settings,
+                f"<b>Quant Desk nightly failed</b>\n{exc}",
+            )
+        return 1
+
+    notify_status = 0
+    if args.notify:
+        notify_status = _send_telegram_text(
+            settings,
+            format_nightly_summary(result),
+        )
+    _print_nightly(result)
+    if result.status in ("failed", "degraded") or notify_status:
+        return 1
+    return 0
 
 
 def _cmd_quality(args: argparse.Namespace) -> int:
@@ -1485,6 +1584,72 @@ def build_parser() -> argparse.ArgumentParser:
         help="print a machine-readable JSON payload",
     )
 
+    nightly = subparsers.add_parser(
+        "nightly",
+        help="refresh data, update context, rebuild features, evaluate paper, and save recommendations",
+    )
+    _add_common_overrides(nightly)
+    nightly.add_argument(
+        "--refresh-days",
+        type=int,
+        default=30,
+        help="recent days to refresh (default: 30)",
+    )
+    nightly.add_argument("--horizon", type=int, default=7, help="forward-return horizon in days")
+    nightly.add_argument(
+        "--decision-time",
+        type=_parse_decision_time,
+        default="21:00",
+        help="decision time in IST, HH:MM (default: 21:00)",
+    )
+    nightly.add_argument("--min-train-rows", type=int, default=200)
+    nightly.add_argument("--gbm-iterations", type=int, default=DEFAULT_GBM_ITERATIONS)
+    nightly.add_argument("--gbm-learning-rate", type=float, default=DEFAULT_GBM_LEARNING_RATE)
+    nightly.add_argument("--gbm-leaves", type=int, default=DEFAULT_GBM_LEAVES)
+    nightly.add_argument("--capital", type=float, default=100000.0)
+    nightly.add_argument("--deployment", type=float, default=0.05)
+    nightly.add_argument("--max-positions", type=int, default=3)
+    nightly.add_argument("--max-asset-fraction", type=float, default=0.15)
+    nightly.add_argument("--max-total-loss", type=float, default=0.02)
+    nightly.add_argument("--min-expected-return", type=float, default=0.005)
+    nightly.add_argument("--min-probability", type=float, default=0.55)
+    nightly.add_argument("--atr-stop-multiple", type=float, default=2.0)
+    nightly.add_argument("--min-stop-pct", type=float, default=0.01)
+    nightly.add_argument("--max-stop-pct", type=float, default=0.15)
+    nightly.add_argument(
+        "--fee-bps",
+        type=float,
+        default=DEFAULT_PAPER_FEE_BPS,
+        help=f"taker fee per side in basis points (default: {DEFAULT_PAPER_FEE_BPS:g})",
+    )
+    nightly.add_argument(
+        "--slippage-bps",
+        type=float,
+        default=DEFAULT_PAPER_SLIPPAGE_BPS,
+        help=(
+            "slippage per side in basis points "
+            f"(default: {DEFAULT_PAPER_SLIPPAGE_BPS:g})"
+        ),
+    )
+    nightly.add_argument(
+        "--no-save",
+        action="store_false",
+        dest="save",
+        help="do not write recommendations to the paper journal",
+    )
+    nightly.add_argument(
+        "--no-context",
+        action="store_false",
+        dest="ingest_context",
+        help="skip external context ingestion",
+    )
+    nightly.add_argument(
+        "--notify",
+        action="store_true",
+        help="send the nightly summary to Telegram",
+    )
+    nightly.set_defaults(save=True, ingest_context=True)
+
     analyze = subparsers.add_parser(
         "analyze",
         help="analyze one asset using technical, derivatives, and macro signals",
@@ -1672,6 +1837,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_signals(args)
     if args.command == "recommend":
         return _cmd_recommend(args)
+    if args.command == "nightly":
+        return _cmd_nightly(args)
     if args.command == "analyze":
         return _cmd_analyze(args)
     if args.command == "paper":
