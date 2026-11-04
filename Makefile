@@ -3,7 +3,7 @@ VENV ?= .venv
 ASSET ?= BTC
 BIN := $(VENV)/bin
 
-.PHONY: setup lint test backfill derivatives features dataset evaluate diagnostics signals recommend recommend-save analyze analyze-refresh analyze-add paper-list paper-evaluate fallback coverage quality context context-coverage export clean
+.PHONY: setup lint test backfill derivatives features dataset evaluate diagnostics signals recommend recommend-save analyze analyze-refresh analyze-add paper-list paper-evaluate nightly fallback coverage quality context context-coverage export clean
 
 setup:
 	$(PYTHON) -m venv $(VENV)
@@ -57,6 +57,9 @@ paper-list:
 
 paper-evaluate:
 	$(BIN)/quant-desk paper evaluate
+
+nightly:
+	./scripts/nightly.sh
 
 fallback:
 	$(BIN)/quant-desk fallback --years 2

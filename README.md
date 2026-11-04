@@ -153,6 +153,26 @@ last 30 days (`--refresh-days`) and rebuilds features before analysis. Unclosed 
 excluded from the signal. Per-asset fundamentals are not available yet; news is global,
 not scored per coin.
 
+Run the nightly pipeline manually:
+
+```bash
+./scripts/nightly.sh
+# or
+make nightly
+```
+
+It refreshes the last 30 days of candles, funding, and OI; refreshes context; rebuilds
+features; evaluates open paper trades; then saves recommendations. Set
+`QUANT_DESK_NOTIFY=1` to send the result to Telegram. The window is controlled by
+`QUANT_DESK_REFRESH_DAYS`, and context ingestion can be skipped with
+`QUANT_DESK_INGEST_CONTEXT=0`.
+
+For a fixed 21:00 IST decision, schedule it with cron. `21:00` IST is `15:30` UTC:
+
+```cron
+30 15 * * * cd /Users/raman-wazirx/Documents/python/fastapi/quant-desk && QUANT_DESK_NOTIFY=1 ./scripts/nightly.sh >> data/nightly.log 2>&1
+```
+
 Export the DuckDB tables to Parquet:
 
 ```bash
@@ -366,5 +386,5 @@ quant-desk --data-dir /tmp/quant-desk-smoke coverage
 5. **Phase 3 — models:** time-based walk-forward baseline evaluation *(in progress)*, calibrated probabilities, then tree models.
 6. **Phase 4 — recommendations:** portfolio construction, risk limits, and Telegram delivery. *(done)*
 7. **Phase 4B — on-demand analysis:** single-asset analysis, research watchlist onboarding, and data refresh. *(done)*
-8. **Phase 5 — paper trading:** nightly 21:00 IST decisions, fill journal, evaluation.
+8. **Phase 5 — paper trading:** nightly 21:00 IST decisions, fill journal, evaluation. *(pipeline done; collecting outcomes)*
 9. **Phase 6 — canary:** manual live execution with 5–10% of capital and hard kill switches.
