@@ -11,7 +11,11 @@ from typing import Any
 
 import duckdb
 
-from quant_desk.constants import VENUE
+from quant_desk.constants import (
+    DEFAULT_PAPER_FEE_BPS,
+    DEFAULT_PAPER_SLIPPAGE_BPS,
+    VENUE,
+)
 from quant_desk.models import (
     Candle,
     ContextPoint,
@@ -223,8 +227,11 @@ CREATE TABLE IF NOT EXISTS paper_recommendations (
     exit_ts TIMESTAMP,
     exit_price DOUBLE,
     exit_reason VARCHAR,
+    gross_return DOUBLE,
     realized_return DOUBLE,
     r_multiple DOUBLE,
+    fee_bps DOUBLE NOT NULL DEFAULT 5.0,
+    slippage_bps DOUBLE NOT NULL DEFAULT 3.0,
     PRIMARY KEY (decision_ts, symbol, resolution)
 );
 """
@@ -240,6 +247,29 @@ class Storage:
         self._con.execute("SET TimeZone='UTC'")
         if not self.read_only:
             self._con.execute(SCHEMA_SQL)
+            self._migrate_schema()
+
+    def _migrate_schema(self) -> None:
+        self._con.execute(
+            "ALTER TABLE paper_recommendations "
+            "ADD COLUMN IF NOT EXISTS gross_return DOUBLE"
+        )
+        self._con.execute(
+            "ALTER TABLE paper_recommendations "
+            f"ADD COLUMN IF NOT EXISTS fee_bps DOUBLE DEFAULT {DEFAULT_PAPER_FEE_BPS}"
+        )
+        self._con.execute(
+            "ALTER TABLE paper_recommendations "
+            f"ADD COLUMN IF NOT EXISTS slippage_bps DOUBLE DEFAULT {DEFAULT_PAPER_SLIPPAGE_BPS}"
+        )
+        self._con.execute(
+            "UPDATE paper_recommendations SET fee_bps = ? WHERE fee_bps IS NULL",
+            [DEFAULT_PAPER_FEE_BPS],
+        )
+        self._con.execute(
+            "UPDATE paper_recommendations SET slippage_bps = ? WHERE slippage_bps IS NULL",
+            [DEFAULT_PAPER_SLIPPAGE_BPS],
+        )
 
     def close(self) -> None:
         self._con.close()
@@ -855,6 +885,8 @@ class Storage:
         *,
         horizon_days: int,
         created_at: datetime | None = None,
+        fee_bps: float = DEFAULT_PAPER_FEE_BPS,
+        slippage_bps: float = DEFAULT_PAPER_SLIPPAGE_BPS,
     ) -> int:
         if not recommendations:
             return 0
@@ -864,8 +896,8 @@ class Storage:
             INSERT INTO paper_recommendations (
                 decision_ts, symbol, side, resolution, horizon_days, entry, stop,
                 target, stop_pct, target_pct, notional, weight, expected_return,
-                probability_up, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                probability_up, created_at, fee_bps, slippage_bps
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (decision_ts, symbol, resolution) DO UPDATE SET
                 side = excluded.side,
                 horizon_days = excluded.horizon_days,
@@ -877,7 +909,9 @@ class Storage:
                 notional = excluded.notional,
                 weight = excluded.weight,
                 expected_return = excluded.expected_return,
-                probability_up = excluded.probability_up
+                probability_up = excluded.probability_up,
+                fee_bps = excluded.fee_bps,
+                slippage_bps = excluded.slippage_bps
             WHERE paper_recommendations.exit_ts IS NULL
             """,
             [
@@ -897,6 +931,8 @@ class Storage:
                     recommendation.expected_return,
                     recommendation.probability_up,
                     created,
+                    fee_bps,
+                    slippage_bps,
                 )
                 for recommendation in recommendations
             ],
@@ -912,7 +948,7 @@ class Storage:
             SELECT decision_ts, symbol, side, resolution, horizon_days, entry, stop,
                    target, stop_pct, target_pct, notional, weight, expected_return,
                    probability_up, created_at, exit_ts, exit_price, exit_reason,
-                   realized_return, r_multiple
+                   gross_return, realized_return, r_multiple, fee_bps, slippage_bps
             FROM paper_recommendations
         """
         if open_only:
@@ -939,8 +975,11 @@ class Storage:
                 exit_ts=_as_utc(row[15]),
                 exit_price=row[16],
                 exit_reason=row[17],
-                realized_return=row[18],
-                r_multiple=row[19],
+                gross_return=row[18],
+                realized_return=row[19],
+                r_multiple=row[20],
+                fee_bps=row[21],
+                slippage_bps=row[22],
             )
             for row in rows
         ]
@@ -952,6 +991,7 @@ class Storage:
         exit_ts: datetime,
         exit_price: float,
         exit_reason: str,
+        gross_return: float,
         realized_return: float,
         r_multiple: float,
     ) -> None:
@@ -959,13 +999,14 @@ class Storage:
             """
             UPDATE paper_recommendations
             SET exit_ts = ?, exit_price = ?, exit_reason = ?,
-                realized_return = ?, r_multiple = ?
+                gross_return = ?, realized_return = ?, r_multiple = ?
             WHERE decision_ts = ? AND symbol = ? AND resolution = ?
             """,
             [
                 exit_ts,
                 exit_price,
                 exit_reason,
+                gross_return,
                 realized_return,
                 r_multiple,
                 recommendation.decision_ts,

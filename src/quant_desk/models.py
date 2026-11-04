@@ -3,7 +3,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 
-from quant_desk.constants import SOURCE, VENUE
+from quant_desk.constants import (
+    DEFAULT_PAPER_FEE_BPS,
+    DEFAULT_PAPER_SLIPPAGE_BPS,
+    SOURCE,
+    VENUE,
+)
 
 
 def utc_now() -> datetime:
@@ -312,8 +317,11 @@ class PaperRecommendation:
     exit_ts: datetime | None = None
     exit_price: float | None = None
     exit_reason: str | None = None
+    gross_return: float | None = None
     realized_return: float | None = None
     r_multiple: float | None = None
+    fee_bps: float = DEFAULT_PAPER_FEE_BPS
+    slippage_bps: float = DEFAULT_PAPER_SLIPPAGE_BPS
 
 
 @dataclass(frozen=True, slots=True)

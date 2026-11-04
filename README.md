@@ -136,6 +136,10 @@ quant-desk paper list
 quant-desk paper evaluate
 ```
 
+Paper outcomes are net of costs: **5 bps taker fee + 3 bps slippage per side** by default.
+Override with `--fee-bps` and `--slippage-bps` when saving. The journal stores the
+assumptions and reports gross and net returns.
+
 Analyze any Delta perpetual on demand. New coins are added to the research watchlist
 instead of the tradeable universe:
 

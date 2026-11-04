@@ -18,7 +18,11 @@ from quant_desk.analysis import (
     normalize_asset,
 )
 from quant_desk.config import Settings, load_fallback_config, load_universe
-from quant_desk.constants import SUPPORTED_RESOLUTIONS
+from quant_desk.constants import (
+    DEFAULT_PAPER_FEE_BPS,
+    DEFAULT_PAPER_SLIPPAGE_BPS,
+    SUPPORTED_RESOLUTIONS,
+)
 from quant_desk.context.client import ContextClient
 from quant_desk.context.config import load_context_config
 from quant_desk.context.ingest import ContextIngestor
@@ -633,6 +637,8 @@ def _cmd_recommend(args: argparse.Namespace) -> int:
             saved = storage.save_paper_recommendations(
                 recommendations,
                 horizon_days=args.horizon,
+                fee_bps=args.fee_bps,
+                slippage_bps=args.slippage_bps,
             )
     if args.notify:
         notify_status = _notify_recommendations(
@@ -886,13 +892,18 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
 def _print_paper_recommendations(recommendations: Sequence[PaperRecommendation]) -> None:
     print(
         f"{'DECISION':16} {'SYMBOL':10} {'SIDE':5} {'RES':4} {'ENTRY':>10} "
-        f"{'EXIT':>10} {'REASON':8} {'RETURN':>9} {'R':>7}"
+        f"{'EXIT':>10} {'REASON':8} {'GROSS':>9} {'NET':>9} {'R':>7}"
     )
     for recommendation in recommendations:
         exit_price = (
             f"{recommendation.exit_price:10.2f}" if recommendation.exit_price is not None else ""
         )
         reason = recommendation.exit_reason or "open"
+        gross = (
+            f"{recommendation.gross_return:9.4f}"
+            if recommendation.gross_return is not None
+            else ""
+        )
         realized = (
             f"{recommendation.realized_return:9.4f}"
             if recommendation.realized_return is not None
@@ -905,7 +916,7 @@ def _print_paper_recommendations(recommendations: Sequence[PaperRecommendation])
             f"{recommendation.decision_ts:%Y-%m-%d %H:%M} "
             f"{recommendation.symbol:10} {recommendation.side:5} "
             f"{recommendation.resolution:4} {recommendation.entry:10.2f} "
-            f"{exit_price} {reason:8} {realized} {r_multiple}"
+            f"{exit_price} {reason:8} {gross} {realized} {r_multiple}"
         )
 
 
@@ -920,7 +931,8 @@ def _cmd_paper_list(args: argparse.Namespace) -> int:
     stats = summarize_paper(recommendations)
     print(
         f"closed {stats.closed} | win rate {stats.win_rate:.1%} | "
-        f"avg return {stats.average_return:.2%} | total R {stats.total_r:.2f} | "
+        f"avg gross {stats.average_gross_return:.2%} | "
+        f"avg net {stats.average_return:.2%} | total R {stats.total_r:.2f} | "
         f"targets {stats.targets} | stops {stats.stops} | horizons {stats.horizons}"
     )
     return 0
@@ -936,8 +948,8 @@ def _cmd_paper_evaluate(args: argparse.Namespace) -> int:
         for outcome in outcomes:
             print(
                 f"{outcome.recommendation.symbol:10} {outcome.recommendation.side:5} "
-                f"{outcome.exit_reason:8} {outcome.realized_return:9.4f} "
-                f"{outcome.r_multiple:7.3f}"
+                f"{outcome.exit_reason:8} gross {outcome.gross_return:9.4f} "
+                f"net {outcome.realized_return:9.4f} {outcome.r_multiple:7.3f}"
             )
     else:
         print("no paper recommendations ready to evaluate")
@@ -946,7 +958,8 @@ def _cmd_paper_evaluate(args: argparse.Namespace) -> int:
     stats = summarize_paper(recommendations)
     print(
         f"closed {stats.closed} | win rate {stats.win_rate:.1%} | "
-        f"avg return {stats.average_return:.2%} | total R {stats.total_r:.2f}"
+        f"avg gross {stats.average_gross_return:.2%} | "
+        f"avg net {stats.average_return:.2%} | total R {stats.total_r:.2f}"
     )
     return 0
 
@@ -1450,6 +1463,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--save",
         action="store_true",
         help="save the recommendations to the paper-trading journal",
+    )
+    recommend.add_argument(
+        "--fee-bps",
+        type=float,
+        default=DEFAULT_PAPER_FEE_BPS,
+        help=f"taker fee per side in basis points (default: {DEFAULT_PAPER_FEE_BPS:g})",
+    )
+    recommend.add_argument(
+        "--slippage-bps",
+        type=float,
+        default=DEFAULT_PAPER_SLIPPAGE_BPS,
+        help=(
+            "slippage per side in basis points "
+            f"(default: {DEFAULT_PAPER_SLIPPAGE_BPS:g})"
+        ),
     )
     recommend.add_argument(
         "--json",

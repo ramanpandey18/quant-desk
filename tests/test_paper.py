@@ -69,7 +69,7 @@ def test_paper_long_stop() -> None:
     assert outcome is not None
     assert outcome.exit_reason == "stop"
     assert outcome.exit_price == 96.0
-    assert outcome.r_multiple == pytest.approx(-1.0)
+    assert outcome.r_multiple == pytest.approx(-1.04)
 
 
 def test_paper_long_target() -> None:
@@ -81,7 +81,7 @@ def test_paper_long_target() -> None:
     assert outcome is not None
     assert outcome.exit_reason == "target"
     assert outcome.exit_price == 108.0
-    assert outcome.r_multiple == pytest.approx(2.0)
+    assert outcome.r_multiple == pytest.approx(1.96)
 
 
 def test_paper_short_stop() -> None:
@@ -90,7 +90,7 @@ def test_paper_short_stop() -> None:
     assert outcome is not None
     assert outcome.exit_reason == "stop"
     assert outcome.exit_price == 104.0
-    assert outcome.realized_return == pytest.approx(-0.04)
+    assert outcome.realized_return == pytest.approx(-0.0416)
 
 
 def test_paper_short_target() -> None:
@@ -99,7 +99,7 @@ def test_paper_short_target() -> None:
     assert outcome is not None
     assert outcome.exit_reason == "target"
     assert outcome.exit_price == 92.0
-    assert outcome.realized_return == pytest.approx(0.08)
+    assert outcome.realized_return == pytest.approx(0.0784)
 
 
 def test_paper_horizon_exit() -> None:
@@ -111,7 +111,7 @@ def test_paper_horizon_exit() -> None:
     assert outcome is not None
     assert outcome.exit_reason == "horizon"
     assert outcome.exit_price == 102.0
-    assert outcome.realized_return == pytest.approx(0.02)
+    assert outcome.realized_return == pytest.approx(0.0184)
 
 
 def test_paper_waits_for_horizon() -> None:
@@ -135,6 +135,7 @@ def test_paper_summary() -> None:
             exit_ts=DECISION + timedelta(days=1),
             exit_price=108.0,
             exit_reason="target",
+            gross_return=0.08,
             realized_return=0.08,
             r_multiple=2.0,
         )
@@ -165,6 +166,7 @@ def test_paper_rerun_preserves_evaluated_outcome() -> None:
             exit_ts=DECISION + timedelta(days=1),
             exit_price=108.0,
             exit_reason="target",
+            gross_return=0.08,
             realized_return=0.08,
             r_multiple=2.0,
         )
@@ -176,3 +178,26 @@ def test_paper_rerun_preserves_evaluated_outcome() -> None:
     assert item.exit_reason == "target"
     assert item.realized_return == pytest.approx(0.08)
     assert item.r_multiple == pytest.approx(2.0)
+
+
+def test_paper_zero_costs_match_gross_return() -> None:
+    with Storage(":memory:") as storage:
+        storage.save_paper_recommendations(
+            [_recommendation()],
+            horizon_days=7,
+            fee_bps=0.0,
+            slippage_bps=0.0,
+        )
+        item = storage.read_paper_recommendations()[0]
+    candles = [_candle(DECISION + timedelta(days=1), high=109, low=99, close=107)]
+    outcome = evaluate_paper_recommendation(item, candles)
+    assert outcome is not None
+    assert outcome.gross_return == pytest.approx(0.08)
+    assert outcome.realized_return == pytest.approx(0.08)
+    assert outcome.r_multiple == pytest.approx(2.0)
+
+
+def test_paper_default_costs_are_stored() -> None:
+    item = _paper()
+    assert item.fee_bps == pytest.approx(5.0)
+    assert item.slippage_bps == pytest.approx(3.0)

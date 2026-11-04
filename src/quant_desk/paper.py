@@ -14,6 +14,7 @@ class PaperOutcome:
     exit_ts: datetime
     exit_price: float
     exit_reason: str
+    gross_return: float
     realized_return: float
     r_multiple: float
 
@@ -24,6 +25,7 @@ class PaperStats:
     wins: int
     losses: int
     win_rate: float
+    average_gross_return: float
     average_return: float
     total_r: float
     targets: int
@@ -77,15 +79,22 @@ def evaluate_paper_recommendation(
         exit_reason = "horizon"
 
     if recommendation.side == "long":
-        realized_return = exit_price / recommendation.entry - 1
+        gross_return = exit_price / recommendation.entry - 1
     else:
-        realized_return = 1 - exit_price / recommendation.entry
+        gross_return = 1 - exit_price / recommendation.entry
+    round_trip_cost = (
+        2
+        * (recommendation.fee_bps + recommendation.slippage_bps)
+        / 10_000
+    )
+    realized_return = gross_return - round_trip_cost
     r_multiple = realized_return / recommendation.stop_pct if recommendation.stop_pct else 0.0
     return PaperOutcome(
         recommendation=recommendation,
         exit_ts=exit_ts,
         exit_price=exit_price,
         exit_reason=exit_reason,
+        gross_return=gross_return,
         realized_return=realized_return,
         r_multiple=r_multiple,
     )
@@ -108,6 +117,7 @@ def evaluate_open_recommendations(storage: Storage) -> tuple[list[PaperOutcome],
             exit_ts=outcome.exit_ts,
             exit_price=outcome.exit_price,
             exit_reason=outcome.exit_reason,
+            gross_return=outcome.gross_return,
             realized_return=outcome.realized_return,
             r_multiple=outcome.r_multiple,
         )
@@ -118,7 +128,8 @@ def evaluate_open_recommendations(storage: Storage) -> tuple[list[PaperOutcome],
 def summarize_paper(recommendations: list[PaperRecommendation]) -> PaperStats:
     closed = [item for item in recommendations if item.exit_ts is not None]
     if not closed:
-        return PaperStats(0, 0, 0, 0.0, 0.0, 0.0, 0, 0, 0)
+        return PaperStats(0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0)
+    gross_returns = [item.gross_return or 0.0 for item in closed]
     returns = [item.realized_return or 0.0 for item in closed]
     r_multiples = [item.r_multiple or 0.0 for item in closed]
     wins = sum(1 for value in returns if value > 0)
@@ -127,6 +138,7 @@ def summarize_paper(recommendations: list[PaperRecommendation]) -> PaperStats:
         wins=wins,
         losses=len(closed) - wins,
         win_rate=wins / len(closed),
+        average_gross_return=statistics.fmean(gross_returns),
         average_return=statistics.fmean(returns),
         total_r=sum(r_multiples),
         targets=sum(1 for item in closed if item.exit_reason == "target"),

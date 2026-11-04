@@ -67,6 +67,8 @@ def test_recommend_parser_defaults() -> None:
     assert args.decision_time.isoformat() == "15:30:00"
     assert args.save is False
     assert args.notify is False
+    assert args.fee_bps == 5.0
+    assert args.slippage_bps == 3.0
     assert args.json is False
 
 
