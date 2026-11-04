@@ -1,9 +1,10 @@
 PYTHON ?= python3
 VENV ?= .venv
 ASSET ?= BTC
+PAPER_SYMBOL ?= BTCUSD
 BIN := $(VENV)/bin
 
-.PHONY: setup lint test backfill derivatives features dataset evaluate diagnostics signals recommend recommend-save analyze analyze-refresh analyze-add paper-list paper-evaluate paper-report status nightly scheduler-install scheduler-uninstall fallback coverage quality context context-coverage export clean
+.PHONY: setup lint test backfill derivatives features dataset evaluate diagnostics signals recommend recommend-save analyze analyze-refresh analyze-add paper-list paper-evaluate paper-report paper-take paper-skip brief status nightly scheduler-install scheduler-uninstall fallback coverage quality context context-coverage export clean
 
 setup:
 	$(PYTHON) -m venv $(VENV)
@@ -60,6 +61,15 @@ paper-evaluate:
 
 paper-report:
 	$(BIN)/quant-desk paper report
+
+paper-take:
+	$(BIN)/quant-desk paper take $(PAPER_SYMBOL)
+
+paper-skip:
+	$(BIN)/quant-desk paper skip $(PAPER_SYMBOL)
+
+brief:
+	$(BIN)/quant-desk brief
 
 status:
 	$(BIN)/quant-desk status

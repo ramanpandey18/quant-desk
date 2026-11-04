@@ -240,3 +240,31 @@ def test_paper_report_includes_calibration_and_groups() -> None:
     assert [bucket.lower for bucket in report.calibration] == [0.4, 0.6]
     assert report.calibration[0].actual_up == pytest.approx(0.0)
     assert report.calibration[1].actual_up == pytest.approx(1.0)
+
+
+def test_paper_take_and_skip_status() -> None:
+    with Storage(":memory:") as storage:
+        storage.save_paper_recommendations([_recommendation()], horizon_days=7)
+        item = storage.read_paper_recommendations()[0]
+        assert item.decision_status == "proposed"
+        storage.set_paper_decision(
+            item.decision_ts,
+            item.symbol,
+            item.resolution,
+            taken=True,
+            notes="manual paper entry",
+        )
+        taken = storage.read_paper_recommendations()[0]
+        assert taken.decision_status == "taken"
+        assert taken.taken is True
+        assert taken.notes == "manual paper entry"
+        storage.set_paper_decision(
+            item.decision_ts,
+            item.symbol,
+            item.resolution,
+            taken=False,
+            skip_reason="not enough conviction",
+        )
+        skipped = storage.read_paper_recommendations()[0]
+        assert skipped.decision_status == "skipped"
+        assert skipped.skip_reason == "not enough conviction"

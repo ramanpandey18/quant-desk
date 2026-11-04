@@ -236,6 +236,10 @@ CREATE TABLE IF NOT EXISTS paper_recommendations (
     r_multiple DOUBLE,
     fee_bps DOUBLE NOT NULL DEFAULT 5.0,
     slippage_bps DOUBLE NOT NULL DEFAULT 3.0,
+    taken BOOLEAN,
+    decided_at TIMESTAMP,
+    notes VARCHAR,
+    skip_reason VARCHAR,
     PRIMARY KEY (decision_ts, symbol, resolution)
 );
 
@@ -303,6 +307,18 @@ class Storage:
         self._con.execute(
             "UPDATE paper_recommendations SET slippage_bps = ? WHERE slippage_bps IS NULL",
             [DEFAULT_PAPER_SLIPPAGE_BPS],
+        )
+        self._con.execute(
+            "ALTER TABLE paper_recommendations ADD COLUMN IF NOT EXISTS taken BOOLEAN"
+        )
+        self._con.execute(
+            "ALTER TABLE paper_recommendations ADD COLUMN IF NOT EXISTS decided_at TIMESTAMP"
+        )
+        self._con.execute(
+            "ALTER TABLE paper_recommendations ADD COLUMN IF NOT EXISTS notes VARCHAR"
+        )
+        self._con.execute(
+            "ALTER TABLE paper_recommendations ADD COLUMN IF NOT EXISTS skip_reason VARCHAR"
         )
 
     def close(self) -> None:
@@ -804,6 +820,29 @@ class Storage:
             for row in rows
         ]
 
+    def read_latest_news(self, *, limit: int = 5) -> list[NewsItem]:
+        rows = self._con.execute(
+            """
+            SELECT item_id, source, title, link, published_at, summary, fetched_at
+            FROM news_items
+            ORDER BY published_at DESC NULLS LAST, fetched_at DESC
+            LIMIT ?
+            """,
+            [limit],
+        ).fetchall()
+        return [
+            NewsItem(
+                item_id=row[0],
+                source=row[1],
+                title=row[2],
+                link=row[3],
+                published_at=_as_utc(row[4]) if row[4] is not None else None,
+                summary=row[5],
+                fetched_at=_as_utc(row[6]),
+            )
+            for row in rows
+        ]
+
     def read_context_series(self, series_id: str) -> list[ContextPoint]:
         rows = self._con.execute(
             """
@@ -1048,7 +1087,8 @@ class Storage:
             SELECT decision_ts, symbol, side, resolution, horizon_days, entry, stop,
                    target, stop_pct, target_pct, notional, weight, expected_return,
                    probability_up, created_at, exit_ts, exit_price, exit_reason,
-                   gross_return, realized_return, r_multiple, fee_bps, slippage_bps
+                   gross_return, realized_return, r_multiple, fee_bps, slippage_bps,
+                   taken, decided_at, notes, skip_reason
             FROM paper_recommendations
         """
         if open_only:
@@ -1080,9 +1120,43 @@ class Storage:
                 r_multiple=row[20],
                 fee_bps=row[21],
                 slippage_bps=row[22],
+                taken=row[23],
+                decided_at=_as_utc(row[24]),
+                notes=row[25],
+                skip_reason=row[26],
             )
             for row in rows
         ]
+
+    def set_paper_decision(
+        self,
+        decision_ts: datetime,
+        symbol: str,
+        resolution: str,
+        *,
+        taken: bool,
+        decided_at: datetime | None = None,
+        notes: str | None = None,
+        skip_reason: str | None = None,
+    ) -> bool:
+        rows = self._con.execute(
+            """
+            UPDATE paper_recommendations
+            SET taken = ?, decided_at = ?, notes = ?, skip_reason = ?
+            WHERE decision_ts = ? AND symbol = ? AND resolution = ?
+            RETURNING symbol
+            """,
+            [
+                taken,
+                decided_at or utc_now(),
+                notes,
+                skip_reason,
+                decision_ts,
+                symbol,
+                resolution,
+            ],
+        ).fetchall()
+        return bool(rows)
 
     def update_paper_outcome(
         self,

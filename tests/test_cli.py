@@ -145,10 +145,31 @@ def test_paper_parser_evaluate() -> None:
     assert args.paper_command == "evaluate"
 
 
+def test_paper_parser_take_and_skip() -> None:
+    args = build_parser().parse_args(["paper", "take", "BTCUSD", "--notes", "x"])
+    assert args.paper_command == "take"
+    assert args.symbol == "BTCUSD"
+    assert args.notes == "x"
+    args = build_parser().parse_args(["paper", "skip", "ETHUSD", "--reason", "y"])
+    assert args.paper_command == "skip"
+    assert args.reason == "y"
+
+
+def test_paper_report_parser_scope() -> None:
+    args = build_parser().parse_args(["paper", "report", "--scope", "taken"])
+    assert args.paper_command == "report"
+    assert args.scope == "taken"
+
+
+def test_brief_parser_defaults() -> None:
+    args = build_parser().parse_args(["brief"])
+    assert args.command == "brief"
+    assert args.capital == 100000.0
+    assert args.min_probability == 0.55
+
+
 def test_quality_parser_supports_derivative_dataset() -> None:
-    args = build_parser().parse_args(
-        ["quality", "--dataset", "derivatives", "--symbols", "BTCUSD"]
-    )
+    args = build_parser().parse_args(["quality", "--dataset", "derivatives", "--symbols", "BTCUSD"])
     assert args.dataset == "derivatives"
     assert args.symbols == ["BTCUSD"]
 

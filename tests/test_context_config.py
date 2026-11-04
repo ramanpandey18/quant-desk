@@ -15,7 +15,7 @@ def test_load_project_context_config() -> None:
     assert len(config.fred) == 10
     assert "DTWEXBGS" in config.fred_ids
     assert config.protocol_slugs == ["aave", "uniswap"]
-    assert config.feed_names == ["CoinDesk", "Cointelegraph", "Decrypt"]
+    assert config.feed_names == ["CoinDesk", "Cointelegraph", "Decrypt", "MarketWatch"]
     assert config.fear_greed.enabled is True
 
 

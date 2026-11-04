@@ -17,6 +17,7 @@ from quant_desk.analysis import (
     analyze_asset,
     normalize_asset,
 )
+from quant_desk.brief import build_market_brief, format_market_brief
 from quant_desk.config import Settings, load_fallback_config, load_universe
 from quant_desk.constants import (
     DEFAULT_PAPER_FEE_BPS,
@@ -920,8 +921,8 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
 
 def _print_paper_recommendations(recommendations: Sequence[PaperRecommendation]) -> None:
     print(
-        f"{'DECISION':16} {'SYMBOL':10} {'SIDE':5} {'RES':4} {'ENTRY':>10} "
-        f"{'EXIT':>10} {'REASON':8} {'GROSS':>9} {'NET':>9} {'R':>7}"
+        f"{'DECISION':16} {'SYMBOL':10} {'SIDE':5} {'RES':4} {'STATUS':9} "
+        f"{'ENTRY':>10} {'EXIT':>10} {'REASON':8} {'GROSS':>9} {'NET':>9} {'R':>7}"
     )
     for recommendation in recommendations:
         exit_price = (
@@ -942,8 +943,9 @@ def _print_paper_recommendations(recommendations: Sequence[PaperRecommendation])
         print(
             f"{recommendation.decision_ts:%Y-%m-%d %H:%M} "
             f"{recommendation.symbol:10} {recommendation.side:5} "
-            f"{recommendation.resolution:4} {recommendation.entry:10.2f} "
-            f"{exit_price} {reason:8} {gross} {realized} {r_multiple}"
+            f"{recommendation.resolution:4} {recommendation.decision_status:9} "
+            f"{recommendation.entry:10.2f} {exit_price} {reason:8} "
+            f"{gross} {realized} {r_multiple}"
         )
 
 
@@ -951,6 +953,9 @@ def _cmd_paper_list(args: argparse.Namespace) -> int:
     settings = _settings_from_args(args)
     with Storage(settings.duckdb_path, read_only=True) as storage:
         recommendations = storage.read_paper_recommendations(open_only=args.open)
+    status = getattr(args, "status", None)
+    if status:
+        recommendations = [item for item in recommendations if item.decision_status == status]
     if not recommendations:
         print("paper journal is empty")
         return 0
@@ -991,12 +996,103 @@ def _cmd_paper_evaluate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _latest_paper_for_symbol(
+    storage: Storage,
+    symbol: str,
+    resolution: str | None,
+) -> PaperRecommendation | None:
+    candidates = [
+        item
+        for item in storage.read_paper_recommendations()
+        if item.symbol == symbol.upper() and (resolution is None or item.resolution == resolution)
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: (item.decision_ts, item.resolution))
+
+
+def _cmd_paper_take(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    with Storage(settings.duckdb_path) as storage:
+        recommendation = _latest_paper_for_symbol(
+            storage,
+            args.symbol,
+            args.resolution,
+        )
+        if recommendation is None:
+            print(f"no paper recommendation found for {args.symbol.upper()}")
+            return 1
+        storage.set_paper_decision(
+            recommendation.decision_ts,
+            recommendation.symbol,
+            recommendation.resolution,
+            taken=True,
+            notes=args.notes,
+        )
+    print(
+        f"marked TAKEN: {recommendation.symbol} {recommendation.side.upper()} "
+        f"{recommendation.resolution} | entry {recommendation.entry:.2f} "
+        f"stop {recommendation.stop:.2f} target {recommendation.target:.2f}"
+    )
+    if args.notes:
+        print(f"notes: {args.notes}")
+    print("paper journal only; no order was placed")
+    return 0
+
+
+def _cmd_paper_skip(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    with Storage(settings.duckdb_path) as storage:
+        recommendation = _latest_paper_for_symbol(
+            storage,
+            args.symbol,
+            args.resolution,
+        )
+        if recommendation is None:
+            print(f"no paper recommendation found for {args.symbol.upper()}")
+            return 1
+        storage.set_paper_decision(
+            recommendation.decision_ts,
+            recommendation.symbol,
+            recommendation.resolution,
+            taken=False,
+            skip_reason=args.reason,
+        )
+    print(
+        f"marked SKIPPED: {recommendation.symbol} {recommendation.side.upper()} "
+        f"{recommendation.resolution}"
+    )
+    if args.reason:
+        print(f"reason: {args.reason}")
+    print("paper journal only; no order was placed")
+    return 0
+
+
 def _cmd_paper_report(args: argparse.Namespace) -> int:
     settings = _settings_from_args(args)
     with Storage(settings.duckdb_path, read_only=True) as storage:
         recommendations = storage.read_paper_recommendations()
     if not recommendations:
         print("paper journal is empty")
+        return 0
+    counts = {
+        "proposed": sum(1 for item in recommendations if item.taken is None),
+        "taken": sum(1 for item in recommendations if item.taken is True),
+        "skipped": sum(1 for item in recommendations if item.taken is False),
+    }
+    scope = args.scope
+    if scope == "taken":
+        recommendations = [item for item in recommendations if item.taken is True]
+    elif scope == "skipped":
+        recommendations = [item for item in recommendations if item.taken is False]
+    elif scope == "proposed":
+        recommendations = [item for item in recommendations if item.taken is None]
+    print(
+        f"journal: {counts['proposed']} proposed | {counts['taken']} taken | "
+        f"{counts['skipped']} skipped"
+    )
+    if not recommendations:
+        print(f"no {scope} paper recommendations")
         return 0
     report = build_paper_report(recommendations)
     stats = report.stats
@@ -1115,6 +1211,10 @@ def _cmd_paper(args: argparse.Namespace) -> int:
         return _cmd_paper_evaluate(args)
     if args.paper_command == "report":
         return _cmd_paper_report(args)
+    if args.paper_command == "take":
+        return _cmd_paper_take(args)
+    if args.paper_command == "skip":
+        return _cmd_paper_skip(args)
     raise ValueError(f"unknown paper command: {args.paper_command}")
 
 
@@ -1139,6 +1239,20 @@ def _print_nightly(result: NightlyResult) -> None:
         print("warnings:")
         for warning in result.warnings:
             print(f"  - {warning}")
+
+
+def _cmd_brief(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    universe = load_universe(Path(args.config))
+    risk = _risk_config_from_args(args)
+    with Storage(settings.duckdb_path, read_only=True) as storage:
+        try:
+            brief = build_market_brief(storage, universe, risk)
+        except ValueError as exc:
+            print(str(exc))
+            return 1
+    print(format_market_brief(brief))
+    return 0 if brief.readiness.ready else 1
 
 
 def _cmd_nightly(args: argparse.Namespace) -> int:
@@ -1723,6 +1837,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="print a machine-readable JSON payload",
     )
 
+    brief = subparsers.add_parser(
+        "brief",
+        help="show the latest actionable market brief for manual paper decisions",
+    )
+    _add_common_overrides(brief)
+    brief.add_argument("--capital", type=float, default=100000.0)
+    brief.add_argument("--deployment", type=float, default=0.05)
+    brief.add_argument("--max-positions", type=int, default=3)
+    brief.add_argument("--max-asset-fraction", type=float, default=0.15)
+    brief.add_argument("--max-total-loss", type=float, default=0.02)
+    brief.add_argument("--min-expected-return", type=float, default=0.005)
+    brief.add_argument("--min-probability", type=float, default=0.55)
+    brief.add_argument("--atr-stop-multiple", type=float, default=2.0)
+    brief.add_argument("--min-stop-pct", type=float, default=0.01)
+    brief.add_argument("--max-stop-pct", type=float, default=0.15)
+
     nightly = subparsers.add_parser(
         "nightly",
         help="refresh data, update context, rebuild features, evaluate paper, and save recommendations",
@@ -1851,8 +1981,31 @@ def build_parser() -> argparse.ArgumentParser:
     paper_sub = paper.add_subparsers(dest="paper_command", required=True)
     paper_list = paper_sub.add_parser("list", help="list logged paper recommendations")
     paper_list.add_argument("--open", action="store_true", help="show open recommendations only")
+    paper_list.add_argument(
+        "--status",
+        choices=["proposed", "taken", "skipped"],
+        help="show only one journal status",
+    )
     paper_sub.add_parser("evaluate", help="evaluate open recommendations against candles")
-    paper_sub.add_parser("report", help="show paper performance and calibration")
+    paper_report = paper_sub.add_parser("report", help="show paper performance and calibration")
+    paper_report.add_argument(
+        "--scope",
+        choices=["all", "proposed", "taken", "skipped"],
+        default="all",
+        help="performance scope (default: all recommendations)",
+    )
+    paper_take = paper_sub.add_parser(
+        "take", help="mark the latest recommendation for a symbol as taken"
+    )
+    paper_take.add_argument("symbol")
+    paper_take.add_argument("--resolution", choices=sorted(SUPPORTED_RESOLUTIONS))
+    paper_take.add_argument("--notes")
+    paper_skip = paper_sub.add_parser(
+        "skip", help="mark the latest recommendation for a symbol as skipped"
+    )
+    paper_skip.add_argument("symbol")
+    paper_skip.add_argument("--resolution", choices=sorted(SUPPORTED_RESOLUTIONS))
+    paper_skip.add_argument("--reason")
 
     status = subparsers.add_parser("status", help="show data, nightly, and paper status")
     _add_common_overrides(status)
@@ -1977,6 +2130,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_recommend(args)
     if args.command == "nightly":
         return _cmd_nightly(args)
+    if args.command == "brief":
+        return _cmd_brief(args)
     if args.command == "analyze":
         return _cmd_analyze(args)
     if args.command == "paper":

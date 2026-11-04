@@ -322,6 +322,18 @@ class PaperRecommendation:
     r_multiple: float | None = None
     fee_bps: float = DEFAULT_PAPER_FEE_BPS
     slippage_bps: float = DEFAULT_PAPER_SLIPPAGE_BPS
+    taken: bool | None = None
+    decided_at: datetime | None = None
+    notes: str | None = None
+    skip_reason: str | None = None
+
+    @property
+    def decision_status(self) -> str:
+        if self.taken is True:
+            return "taken"
+        if self.taken is False:
+            return "skipped"
+        return "proposed"
 
 
 @dataclass(frozen=True, slots=True)

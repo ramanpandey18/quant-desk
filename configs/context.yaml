@@ -45,6 +45,8 @@ rss:
     url: https://cointelegraph.com/rss
   - name: Decrypt
     url: https://decrypt.co/feed
+  - name: MarketWatch
+    url: https://feeds.content.dowjones.io/public/rss/mw_topstories
 
 fear_greed:
   enabled: true

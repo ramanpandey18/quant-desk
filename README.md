@@ -135,13 +135,17 @@ quant-desk recommend --horizon 7 --save
 quant-desk paper list
 quant-desk paper evaluate
 quant-desk paper report
+quant-desk paper take BTCUSD --notes "manual paper entry"
+quant-desk paper skip ETHUSD --reason "too close to resistance"
+quant-desk paper report --scope taken
 ```
 
 Paper outcomes are net of costs: **5 bps taker fee + 3 bps slippage per side** by default.
 Override with `--fee-bps` and `--slippage-bps` when saving. The journal stores the
 assumptions and reports gross and net returns. `paper report` adds per-symbol and
 per-resolution statistics, R-multiple expectancy, max drawdown, and probability
-calibration for closed trades.
+calibration for closed trades. `take` and `skip` mark what you personally would
+have done without affecting the unbiased all-signals validation.
 
 Analyze any Delta perpetual on demand. New coins are added to the research watchlist
 instead of the tradeable universe:
@@ -157,8 +161,9 @@ quant-desk analyze PEPE --json
 candles/funding/OI, and builds features. It does not edit `configs/universe.yaml`, so a
 new coin remains research-only until you promote it manually. `--refresh` fetches the
 last 30 days (`--refresh-days`) and rebuilds features before analysis. Unclosed bars are
-excluded from the signal. Per-asset fundamentals are not available yet; news is global,
-not scored per coin.
+excluded from the signal. Per-asset fundamentals are not available yet; news is global
+and is not scored per coin. The brief tags obvious coin mentions but does not feed
+headlines into the model.
 
 Run the nightly pipeline manually:
 
@@ -176,6 +181,19 @@ saves recommendations. A stale or invalid dataset blocks the run before any new
 recommendation is saved. Set `QUANT_DESK_NOTIFY=1` to send the result to Telegram. The
 window is controlled by `QUANT_DESK_REFRESH_DAYS`, and context ingestion can be skipped
 with `QUANT_DESK_INGEST_CONTEXT=0`. Every run is recorded in the `nightly_runs` ledger.
+
+After the 21:00 run, print the manual decision brief:
+
+```bash
+quant-desk brief
+# or
+make brief
+```
+
+The brief reads the latest decision snapshot without refetching data. It shows market
+tone and breadth, actionable trades with entry/stop/target/size and a data-backed
+thesis, the closest rejected near-misses with blocking reasons, and recent crypto/finance
+headlines. It is terminal-only and never places orders.
 
 For a fixed 21:00 local-time decision, install the per-user launchd job:
 
@@ -216,9 +234,12 @@ quant-desk --config configs/universe.yaml export
 | `quant-desk recommend` | Build risk-sized recommendations from latest signals; `--json` emits machine-readable output, `--notify` sends Telegram, `--save` logs to the paper journal. |
 | `quant-desk analyze` | Analyze any coin with technicals, derivatives, macro, sentiment, signals, and a risk-sized recommendation; `--add` onboards a new research-only coin, `--refresh` fetches recent data, `--json` emits machine-readable output. |
 | `quant-desk nightly` | Run refresh, features, paper evaluation, readiness checks, decision logging, and recommendation staging in one command. |
+| `quant-desk brief` | Show the latest actionable trades, near-misses, reasons, market tone, and crypto/finance headlines. |
 | `quant-desk paper list` | List paper recommendations and summary statistics. |
 | `quant-desk paper evaluate` | Resolve open paper trades against candle stops, targets, or horizon. |
-| `quant-desk paper report` | Show per-symbol/resolution performance, R expectancy, drawdown, and calibration. |
+| `quant-desk paper report` | Show per-symbol/resolution performance, R expectancy, drawdown, and calibration; use `--scope taken` for manual selections. |
+| `quant-desk paper take` | Mark the latest recommendation for a symbol as taken in the paper journal. |
+| `quant-desk paper skip` | Mark the latest recommendation for a symbol as skipped and store the reason. |
 | `quant-desk status` | Show data freshness/readiness, paper state, decision-log state, and recent nightly runs. |
 | `quant-desk fallback` | Backfill short histories from Yahoo Finance. |
 | `quant-desk quality` | Detect gaps, duplicates, and invalid values. Use `--dataset derivatives` for funding/OI, `--dataset features` for features/labels, `--dataset all` for everything, or `--venue yahoo` for fallback candles. |
@@ -346,7 +367,7 @@ All current context sources are free and require no API keys:
   credit spreads, WTI, CPI, and the Fed balance sheet.
 - **DeFiLlama** — daily TVL and fees for Aave and Uniswap.
 - **alternative.me** — daily Fear & Greed index history.
-- **RSS** — CoinDesk, Cointelegraph, and Decrypt headlines.
+- **RSS** — CoinDesk, Cointelegraph, Decrypt, and MarketWatch headlines.
 
 Context is configured in [`configs/context.yaml`](configs/context.yaml). Add or remove
 series, protocols, and feeds there. `context_series` uses a stable `series_id` such as
