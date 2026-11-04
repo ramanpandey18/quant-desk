@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -143,3 +144,35 @@ def test_paper_summary() -> None:
     assert stats.wins == 1
     assert stats.targets == 1
     assert stats.total_r == pytest.approx(2.0)
+
+
+def test_paper_rerun_updates_open_recommendation() -> None:
+    with Storage(":memory:") as storage:
+        storage.save_paper_recommendations([_recommendation()], horizon_days=7)
+        changed = replace(_recommendation(), expected_return=0.03)
+        storage.save_paper_recommendations([changed], horizon_days=7)
+        item = storage.read_paper_recommendations()[0]
+    assert item.expected_return == pytest.approx(0.03)
+    assert item.exit_ts is None
+
+
+def test_paper_rerun_preserves_evaluated_outcome() -> None:
+    with Storage(":memory:") as storage:
+        storage.save_paper_recommendations([_recommendation()], horizon_days=7)
+        item = storage.read_paper_recommendations()[0]
+        storage.update_paper_outcome(
+            item,
+            exit_ts=DECISION + timedelta(days=1),
+            exit_price=108.0,
+            exit_reason="target",
+            realized_return=0.08,
+            r_multiple=2.0,
+        )
+        changed = replace(_recommendation(), expected_return=0.03, entry=101.0)
+        storage.save_paper_recommendations([changed], horizon_days=7)
+        item = storage.read_paper_recommendations()[0]
+    assert item.expected_return == pytest.approx(0.02)
+    assert item.entry == pytest.approx(100.0)
+    assert item.exit_reason == "target"
+    assert item.realized_return == pytest.approx(0.08)
+    assert item.r_multiple == pytest.approx(2.0)

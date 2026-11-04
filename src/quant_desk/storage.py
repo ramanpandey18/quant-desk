@@ -861,11 +861,24 @@ class Storage:
         created = created_at or utc_now()
         self._con.executemany(
             """
-            INSERT OR REPLACE INTO paper_recommendations (
+            INSERT INTO paper_recommendations (
                 decision_ts, symbol, side, resolution, horizon_days, entry, stop,
                 target, stop_pct, target_pct, notional, weight, expected_return,
                 probability_up, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (decision_ts, symbol, resolution) DO UPDATE SET
+                side = excluded.side,
+                horizon_days = excluded.horizon_days,
+                entry = excluded.entry,
+                stop = excluded.stop,
+                target = excluded.target,
+                stop_pct = excluded.stop_pct,
+                target_pct = excluded.target_pct,
+                notional = excluded.notional,
+                weight = excluded.weight,
+                expected_return = excluded.expected_return,
+                probability_up = excluded.probability_up
+            WHERE paper_recommendations.exit_ts IS NULL
             """,
             [
                 (
