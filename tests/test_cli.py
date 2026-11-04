@@ -4,7 +4,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from quant_desk.cli import build_parser, parse_when, resolve_window
+from quant_desk.cli import build_parser, parse_when, recommendation_payload, resolve_window
+from quant_desk.portfolio import Recommendation
 
 
 def test_common_options_work_after_subcommand() -> None:
@@ -66,6 +67,56 @@ def test_recommend_parser_defaults() -> None:
     assert args.decision_time.isoformat() == "15:30:00"
     assert args.save is False
     assert args.notify is False
+    assert args.json is False
+
+
+def test_recommendation_payload_marks_no_trade() -> None:
+    payload = recommendation_payload([], horizon_days=7, capital=100000.0)
+    assert payload["status"] == "ok"
+    assert payload["no_trade"] is True
+    assert payload["recommendations"] == []
+    assert payload["decision_ts"] is None
+
+
+def test_recommendation_payload_serializes_trade() -> None:
+    recommendation = Recommendation(
+        symbol="BTCUSD",
+        side="long",
+        resolution="1d",
+        decision_ts=datetime(2026, 1, 1, 15, 30, tzinfo=UTC),
+        entry=100.0,
+        stop=96.0,
+        target=108.0,
+        stop_pct=0.04,
+        target_pct=0.08,
+        notional=5000.0,
+        weight=0.05,
+        expected_return=0.02,
+        probability_up=0.6,
+    )
+    payload = recommendation_payload(
+        [recommendation],
+        horizon_days=7,
+        capital=100000.0,
+    )
+    assert payload["decision_ts"] == "2026-01-01T15:30:00+00:00"
+    assert payload["no_trade"] is False
+    assert payload["recommendations"] == [
+        {
+            "symbol": "BTCUSD",
+            "side": "long",
+            "resolution": "1d",
+            "entry": 100.0,
+            "stop": 96.0,
+            "target": 108.0,
+            "stop_pct": 0.04,
+            "target_pct": 0.08,
+            "notional": 5000.0,
+            "weight": 0.05,
+            "expected_return": 0.02,
+            "probability_up": 0.6,
+        }
+    ]
 
 
 def test_paper_parser_defaults() -> None:

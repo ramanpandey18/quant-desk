@@ -117,6 +117,7 @@ quant-desk evaluate --horizon 7 --decision-time all
 quant-desk diagnostics --horizon 7 --top 15
 quant-desk signals --horizon 7
 quant-desk recommend --horizon 7 --capital 100000
+quant-desk recommend --horizon 7 --json
 ```
 
 Send the recommendation summary to Telegram:
@@ -157,7 +158,7 @@ quant-desk --config configs/universe.yaml export
 | `quant-desk evaluate` | Run time-based walk-forward baseline evaluation. |
 | `quant-desk diagnostics` | Rank features by cross-sectional and time-series IC. |
 | `quant-desk signals` | Train on history and score the latest decision. |
-| `quant-desk recommend` | Build risk-sized recommendations from latest signals; `--notify` sends Telegram, `--save` logs to the paper journal. |
+| `quant-desk recommend` | Build risk-sized recommendations from latest signals; `--json` emits machine-readable output, `--notify` sends Telegram, `--save` logs to the paper journal. |
 | `quant-desk paper list` | List paper recommendations and summary statistics. |
 | `quant-desk paper evaluate` | Resolve open paper trades against candle stops, targets, or horizon. |
 | `quant-desk fallback` | Backfill short histories from Yahoo Finance. |

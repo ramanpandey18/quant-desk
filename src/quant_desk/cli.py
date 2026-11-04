@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import sys
 from collections.abc import Sequence
@@ -474,6 +475,41 @@ def _cmd_signals(args: argparse.Namespace) -> int:
     return 0
 
 
+def recommendation_payload(
+    recommendations: Sequence[Recommendation],
+    *,
+    horizon_days: int,
+    capital: float,
+    status: str = "ok",
+) -> dict[str, object]:
+    decision_ts = recommendations[0].decision_ts if recommendations else None
+    return {
+        "status": status,
+        "generated_at": utc_now().isoformat(),
+        "decision_ts": decision_ts.isoformat() if decision_ts else None,
+        "horizon_days": horizon_days,
+        "capital": capital,
+        "no_trade": not recommendations,
+        "recommendations": [
+            {
+                "symbol": item.symbol,
+                "side": item.side,
+                "resolution": item.resolution,
+                "entry": item.entry,
+                "stop": item.stop,
+                "target": item.target,
+                "stop_pct": item.stop_pct,
+                "target_pct": item.target_pct,
+                "notional": item.notional,
+                "weight": item.weight,
+                "expected_return": item.expected_return,
+                "probability_up": item.probability_up,
+            }
+            for item in recommendations
+        ],
+    }
+
+
 def _print_recommendations(recommendations: Sequence[Recommendation]) -> None:
     print(
         f"{'SYMBOL':10} {'SIDE':5} {'RES':4} {'ENTRY':>10} {'STOP':>10} "
@@ -496,9 +532,11 @@ def _notify_recommendations(
     recommendations: Sequence[Recommendation],
     *,
     horizon_days: int,
+    quiet: bool = False,
 ) -> int:
+    stream = sys.stderr if quiet else sys.stdout
     if not settings.telegram_bot_token or not settings.telegram_chat_id:
-        print("telegram is not configured")
+        print("telegram is not configured", file=stream)
         return 1
     text = format_recommendations(
         recommendations,
@@ -513,9 +551,9 @@ def _notify_recommendations(
             timeout_seconds=settings.telegram_timeout_seconds,
         )
     except (httpx.HTTPError, ValueError) as exc:
-        print(f"telegram notification failed: {exc}")
+        print(f"telegram notification failed: {exc}", file=stream)
         return 1
-    print("telegram notification sent")
+    print("telegram notification sent", file=stream)
     return 0
 
 
@@ -543,7 +581,20 @@ def _cmd_recommend(args: argparse.Namespace) -> int:
         gbm_leaves=args.gbm_leaves,
     )
     if not signals:
-        print("no signals produced")
+        if args.json:
+            print(
+                json.dumps(
+                    recommendation_payload(
+                        [],
+                        horizon_days=args.horizon,
+                        capital=args.capital,
+                        status="no_signals",
+                    ),
+                    sort_keys=True,
+                )
+            )
+        else:
+            print("no signals produced")
         return 1
 
     config = RiskConfig(
@@ -563,30 +614,41 @@ def _cmd_recommend(args: argparse.Namespace) -> int:
         closes,
         config,
     )
-    if not recommendations:
-        print("no recommendations: thresholds not met")
-        if args.notify:
-            return _notify_recommendations(
-                settings,
-                recommendations,
-                horizon_days=args.horizon,
-            )
-        return 0
-    if args.save:
+    saved = 0
+    if args.save and recommendations:
         with Storage(settings.duckdb_path) as storage:
             saved = storage.save_paper_recommendations(
                 recommendations,
                 horizon_days=args.horizon,
             )
-        print(f"saved {saved} recommendations to paper journal")
-    _print_recommendations(recommendations)
     if args.notify:
-        return _notify_recommendations(
+        notify_status = _notify_recommendations(
             settings,
             recommendations,
             horizon_days=args.horizon,
+            quiet=args.json,
         )
-    return 0
+    else:
+        notify_status = 0
+    if args.json:
+        print(
+            json.dumps(
+                recommendation_payload(
+                    recommendations,
+                    horizon_days=args.horizon,
+                    capital=args.capital,
+                ),
+                sort_keys=True,
+            )
+        )
+        return notify_status
+    if not recommendations:
+        print("no recommendations: thresholds not met")
+        return notify_status
+    if args.save:
+        print(f"saved {saved} recommendations to paper journal")
+    _print_recommendations(recommendations)
+    return notify_status
 
 
 def _print_paper_recommendations(recommendations: Sequence[PaperRecommendation]) -> None:
@@ -1156,6 +1218,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--save",
         action="store_true",
         help="save the recommendations to the paper-trading journal",
+    )
+    recommend.add_argument(
+        "--json",
+        action="store_true",
+        help="print a machine-readable JSON payload",
     )
 
     paper = subparsers.add_parser("paper", help="inspect and evaluate the paper-trading journal")
