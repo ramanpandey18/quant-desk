@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
 from quant_desk.config import SymbolConfig, UniverseConfig
+from quant_desk.constants import RESOLUTION_SECONDS
 from quant_desk.modeling import (
     DEFAULT_GBM_ITERATIONS,
     DEFAULT_GBM_LEARNING_RATE,
@@ -181,6 +182,33 @@ def _latest_row(
     return max(candidates, key=lambda row: row[ts_index])
 
 
+def _latest_closed_times(
+    columns: list[str],
+    rows: list[tuple[object, ...]],
+    *,
+    symbol: str,
+    as_of: datetime,
+) -> dict[str, datetime]:
+    symbol_index = columns.index("symbol")
+    resolution_index = columns.index("resolution")
+    ts_index = columns.index("ts")
+    latest: dict[str, datetime] = {}
+    for row in rows:
+        if row[symbol_index] != symbol:
+            continue
+        ts = row[ts_index]
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=UTC)
+        resolution = str(row[resolution_index])
+        close = ts + timedelta(seconds=RESOLUTION_SECONDS[resolution])
+        if close > as_of:
+            continue
+        current = latest.get(resolution)
+        if current is None or ts > current:
+            latest[resolution] = ts
+    return latest
+
+
 def _reason_list(
     aggregate: AggregateSignal | None,
     risk: RiskConfig,
@@ -301,15 +329,19 @@ def analyze_asset(
         return analysis
 
     closes = storage.latest_closes(train_symbols, resolutions)
-    latest_times = storage.latest_candle_times(train_symbols, resolutions)
-    now = utc_now()
+    closed_times = _latest_closed_times(
+        columns,
+        rows,
+        symbol=symbol,
+        as_of=generated_at,
+    )
     for resolution in resolutions:
-        latest = latest_times.get((symbol, resolution))
+        latest = closed_times.get(resolution)
         if latest is None:
-            warnings.append(f"missing candles for {resolution}")
+            warnings.append(f"missing closed candles for {resolution}")
             continue
         stale_after = STALE_AFTER.get(resolution)
-        if stale_after is not None and now - latest > stale_after:
+        if stale_after is not None and generated_at - latest > stale_after:
             warnings.append(
                 f"{resolution} candles are stale: latest {latest.isoformat()}"
             )
@@ -323,6 +355,7 @@ def analyze_asset(
         gbm_iterations=gbm_iterations,
         gbm_learning_rate=gbm_learning_rate,
         gbm_leaves=gbm_leaves,
+        as_of=generated_at,
     )
     target_signals = [item for item in signals if item.symbol == symbol]
     aggregates = aggregate_signals(target_signals)
@@ -358,11 +391,7 @@ def analyze_asset(
         latest_price=closes.get((symbol, "1d"))
         or closes.get((symbol, resolutions[0])),
         train_rows=max((item.train_rows for item in target_signals), default=0),
-        data_as_of={
-            resolution: latest
-            for (item_symbol, resolution), latest in latest_times.items()
-            if item_symbol == symbol
-        },
+        data_as_of=closed_times,
         signals=target_signals,
         aggregate=aggregate,
         recommendation=recommendation,

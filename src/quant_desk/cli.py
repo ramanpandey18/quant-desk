@@ -15,6 +15,7 @@ from quant_desk.analysis import (
     AssetAnalysis,
     analysis_payload,
     analyze_asset,
+    normalize_asset,
 )
 from quant_desk.config import Settings, load_fallback_config, load_universe
 from quant_desk.constants import SUPPORTED_RESOLUTIONS
@@ -38,7 +39,11 @@ from quant_desk.modeling import (
 )
 from quant_desk.models import IngestResult, PaperRecommendation, utc_now
 from quant_desk.notifications import format_recommendations, send_telegram
-from quant_desk.onboarding import OnboardResult, onboard_asset
+from quant_desk.onboarding import (
+    OnboardResult,
+    onboard_asset,
+    refresh_asset_data,
+)
 from quant_desk.paper import evaluate_open_recommendations, summarize_paper
 from quant_desk.portfolio import (
     Recommendation,
@@ -472,6 +477,7 @@ def _cmd_signals(args: argparse.Namespace) -> int:
         gbm_iterations=args.gbm_iterations,
         gbm_learning_rate=args.gbm_learning_rate,
         gbm_leaves=args.gbm_leaves,
+        as_of=utc_now(),
     )
     if not signals:
         print("no signals produced")
@@ -585,6 +591,7 @@ def _cmd_recommend(args: argparse.Namespace) -> int:
         gbm_iterations=args.gbm_iterations,
         gbm_learning_rate=args.gbm_learning_rate,
         gbm_leaves=args.gbm_leaves,
+        as_of=utc_now(),
     )
     if not signals:
         if args.json:
@@ -816,6 +823,42 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
                 f"watchlist: added {onboarding.candidate.symbol}",
                 file=sys.stderr,
             )
+
+    if args.refresh:
+        with DeltaClient(
+            settings.delta_base_url,
+            timeout_seconds=settings.delta_timeout_seconds,
+            max_retries=settings.delta_max_retries,
+            pause_seconds=settings.delta_request_pause_seconds,
+            user_agent=settings.user_agent,
+        ) as client, Storage(settings.duckdb_path) as storage:
+            refreshed = refresh_asset_data(
+                client,
+                storage,
+                universe,
+                settings,
+                args.asset,
+                days=args.refresh_days,
+            )
+        if refreshed.status == "not_found":
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "status": "not_found",
+                            "asset": normalize_asset(args.asset),
+                            "warnings": refreshed.warnings,
+                        },
+                        sort_keys=True,
+                    )
+                )
+            else:
+                for warning in refreshed.warnings:
+                    print(warning)
+            return 1
+        extra_warnings.extend(refreshed.warnings)
+        message = f"refreshed {refreshed.symbol} ({refreshed.status})"
+        print(message, file=sys.stderr if args.json else sys.stdout)
 
     with Storage(settings.duckdb_path, read_only=True) as storage:
         analysis = analyze_asset(
@@ -1430,6 +1473,17 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=3.0,
         help="history window for --add ingestion (default: 3)",
+    )
+    analyze.add_argument(
+        "--refresh",
+        action="store_true",
+        help="refresh recent candles, funding, OI, and features before analysis",
+    )
+    analyze.add_argument(
+        "--refresh-days",
+        type=int,
+        default=30,
+        help="recent days to fetch with --refresh (default: 30)",
     )
     analyze.add_argument("--horizon", type=int, default=7, help="forward-return horizon in days")
     analyze.add_argument(

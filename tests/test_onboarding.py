@@ -10,6 +10,7 @@ from quant_desk.onboarding import (
     DeltaCandidate,
     find_delta_candidates,
     onboard_asset,
+    refresh_asset_data,
     select_delta_candidate,
 )
 from quant_desk.storage import Storage
@@ -159,3 +160,56 @@ def test_onboard_adds_watchlist_and_builds_features(
     assert result.watchlist is not None
     assert result.watchlist.asset == "PEPE"
     assert entries[0].status == "research"
+
+
+def test_refresh_requires_known_asset(tmp_path: Path) -> None:
+    with Storage(tmp_path / "test.duckdb") as storage:
+        result = refresh_asset_data(
+            FakeClient([]),
+            storage,
+            _universe("BTC"),
+            Settings(data_dir=tmp_path),
+            "PEPE",
+        )
+    assert result.status == "not_found"
+    assert result.symbol is None
+
+
+def test_refresh_existing_asset(tmp_path: Path, monkeypatch) -> None:
+    def fake_backfill(self, **kwargs) -> list[IngestResult]:
+        return [
+            IngestResult(
+                dataset="candles",
+                symbol=kwargs["symbols"][0],
+                resolution=kwargs["resolutions"][0],
+                rows=10,
+                status="success",
+            )
+        ]
+
+    def fake_build(self, **kwargs) -> list[FeatureBuildResult]:
+        return [
+            FeatureBuildResult(
+                symbol=kwargs["symbols"][0],
+                resolution=kwargs["resolutions"][0],
+                features=10,
+                labels=10,
+                status="success",
+            )
+        ]
+
+    monkeypatch.setattr(DeltaIngestor, "backfill", fake_backfill)
+    monkeypatch.setattr(DeltaIngestor, "backfill_derivatives", fake_backfill)
+    monkeypatch.setattr(FeatureBuilder, "build", fake_build)
+
+    with Storage(tmp_path / "test.duckdb") as storage:
+        result = refresh_asset_data(
+            FakeClient([]),
+            storage,
+            _universe("BTC"),
+            Settings(data_dir=tmp_path),
+            "BTC",
+            days=10,
+        )
+    assert result.status == "refreshed"
+    assert result.symbol == "BTCUSD"

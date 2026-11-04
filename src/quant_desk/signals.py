@@ -10,6 +10,7 @@ from sklearn.calibration import CalibratedClassifierCV
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 from sklearn.model_selection import TimeSeriesSplit
 
+from quant_desk.constants import RESOLUTION_SECONDS
 from quant_desk.modeling import (
     DEFAULT_GBM_ITERATIONS,
     DEFAULT_GBM_LEARNING_RATE,
@@ -48,6 +49,7 @@ def build_signals(
     gbm_iterations: int = DEFAULT_GBM_ITERATIONS,
     gbm_learning_rate: float = DEFAULT_GBM_LEARNING_RATE,
     gbm_leaves: int = DEFAULT_GBM_LEAVES,
+    as_of: datetime | None = None,
 ) -> list[Signal]:
     if min_train_rows <= 0:
         raise ValueError("min_train_rows must be positive")
@@ -63,6 +65,17 @@ def build_signals(
         )
         for row in rows
     ]
+    if as_of is not None:
+        cutoff_ts = _as_utc(as_of)
+        rows = [
+            row
+            for row in rows
+            if _as_utc(row[ts_index])
+            + timedelta(seconds=RESOLUTION_SECONDS[str(row[resolution_index])])
+            <= cutoff_ts
+        ]
+    if not rows:
+        return []
 
     if decision_time_utc is None:
         timed_rows = [(row[ts_index], row) for row in rows]

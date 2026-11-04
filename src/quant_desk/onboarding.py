@@ -40,6 +40,15 @@ class OnboardResult:
     warnings: list[str]
 
 
+@dataclass
+class RefreshResult:
+    status: str
+    symbol: str | None
+    ingest_results: list[IngestResult]
+    feature_results: list[FeatureBuildResult]
+    warnings: list[str]
+
+
 def _product_asset(product: dict[str, Any]) -> str | None:
     underlying = product.get("underlying_asset")
     if isinstance(underlying, dict):
@@ -103,6 +112,32 @@ def _existing_symbol(universe: UniverseConfig, asset: str) -> SymbolConfig | Non
     return None
 
 
+def _research_universe(
+    universe: UniverseConfig,
+    symbol: str,
+    asset: str,
+) -> UniverseConfig:
+    if any(item.symbol == symbol for item in universe.symbols):
+        return universe
+    return UniverseConfig(
+        name=f"{universe.name}-research",
+        venue=universe.venue,
+        timeframes=universe.timeframes,
+        symbols=[
+            *universe.symbols,
+            SymbolConfig(
+                symbol=symbol,
+                asset=asset,
+                tier="C",
+                role="watchlist",
+                max_equity_pct=3,
+                notes="Research-only addition; promote manually after review.",
+                enabled=True,
+            ),
+        ],
+    )
+
+
 def onboard_asset(
     client: DeltaClient,
     storage: Storage,
@@ -162,22 +197,10 @@ def onboard_asset(
         source=VENUE,
         notes=f"On-demand research add from Delta contract {candidate.symbol}",
     )
-    temporary_universe = UniverseConfig(
-        name=f"{universe.name}-research",
-        venue=universe.venue,
-        timeframes=universe.timeframes,
-        symbols=[
-            *universe.symbols,
-            SymbolConfig(
-                symbol=candidate.symbol,
-                asset=candidate.asset,
-                tier="C",
-                role="watchlist",
-                max_equity_pct=3,
-                notes="Research-only addition; promote manually after review.",
-                enabled=True,
-            ),
-        ],
+    temporary_universe = _research_universe(
+        universe,
+        candidate.symbol,
+        candidate.asset,
     )
 
     end = utc_now()
@@ -246,5 +269,81 @@ def onboard_asset(
         ingest_results=ingest_results,
         feature_results=feature_results,
         quality_issues=quality_issues,
+        warnings=warnings,
+    )
+
+
+def refresh_asset_data(
+    client: DeltaClient,
+    storage: Storage,
+    universe: UniverseConfig,
+    settings: Settings,
+    query: str,
+    *,
+    days: int = 30,
+) -> RefreshResult:
+    if days <= 0:
+        raise ValueError("refresh days must be positive")
+    asset = normalize_asset(query)
+    config = _existing_symbol(universe, asset)
+    watchlist = next(
+        (
+            item
+            for item in storage.read_watchlist()
+            if normalize_asset(item.asset) == asset
+        ),
+        None,
+    )
+    if config is None and watchlist is None:
+        return RefreshResult(
+            status="not_found",
+            symbol=None,
+            ingest_results=[],
+            feature_results=[],
+            warnings=[f"{asset} is not in the universe or watchlist"],
+        )
+    symbol = config.symbol if config is not None else watchlist.symbol
+    asset_name = config.asset if config is not None else watchlist.asset
+    temporary_universe = _research_universe(universe, symbol, asset_name)
+
+    end = utc_now()
+    start = end - timedelta(days=days)
+    ingestor = DeltaIngestor(client, storage, temporary_universe, settings)
+    ingest_results = ingestor.backfill(
+        start=start,
+        end=end,
+        symbols=[symbol],
+        resolutions=universe.timeframes,
+    )
+    ingest_results.extend(
+        ingestor.backfill_derivatives(
+            start=start,
+            end=end,
+            symbols=[symbol],
+            resolutions=universe.timeframes,
+        )
+    )
+    feature_results = FeatureBuilder(
+        storage,
+        horizons=DEFAULT_HORIZONS,
+    ).build(
+        symbols=[symbol],
+        resolutions=universe.timeframes,
+    )
+    warnings = [
+        f"{result.dataset} {result.resolution or '-'} failed: {result.error}"
+        for result in ingest_results
+        if result.status != "success"
+    ]
+    warnings.extend(
+        f"features {result.resolution or '-'} {result.status}: {result.error}"
+        for result in feature_results
+        if result.status != "success"
+    )
+    return RefreshResult(
+        status="refreshed_with_warnings" if warnings else "refreshed",
+        symbol=symbol,
+        ingest_results=ingest_results,
+        feature_results=feature_results,
         warnings=warnings,
     )

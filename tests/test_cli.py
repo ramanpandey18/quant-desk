@@ -128,6 +128,8 @@ def test_analyze_parser_defaults() -> None:
     assert args.json is False
     assert args.add is False
     assert args.years == 3.0
+    assert args.refresh is False
+    assert args.refresh_days == 30
 
 
 def test_paper_parser_defaults() -> None:

@@ -62,3 +62,34 @@ def test_build_signals_requires_positive_min_rows() -> None:
     columns, rows = _dataset()
     with pytest.raises(ValueError, match="min_train_rows"):
         build_signals(columns, rows, horizon_days=1, min_train_rows=0)
+
+
+def test_build_signals_excludes_unclosed_bars() -> None:
+    columns, rows = _dataset()
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    as_of = start + timedelta(days=300, hours=12)
+    signals = build_signals(
+        columns,
+        rows,
+        horizon_days=1,
+        decision_time_utc=time(15, 30),
+        min_train_rows=100,
+        gbm_iterations=10,
+        gbm_leaves=5,
+        as_of=as_of,
+    )
+    assert len(signals) == 1
+    assert signals[0].decision_ts == start + timedelta(days=300, hours=15, minutes=30)
+
+
+def test_build_signals_returns_empty_before_first_close() -> None:
+    columns, rows = _dataset()
+    signals = build_signals(
+        columns,
+        rows,
+        horizon_days=1,
+        decision_time_utc=time(15, 30),
+        min_train_rows=100,
+        as_of=datetime(2026, 1, 1, 0, 1, tzinfo=UTC),
+    )
+    assert signals == []
