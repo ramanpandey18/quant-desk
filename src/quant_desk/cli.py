@@ -30,8 +30,9 @@ from quant_desk.modeling import (
     Evaluation,
     evaluate_walk_forward,
 )
-from quant_desk.models import IngestResult, utc_now
+from quant_desk.models import IngestResult, PaperRecommendation, utc_now
 from quant_desk.notifications import format_recommendations, send_telegram
+from quant_desk.paper import evaluate_open_recommendations, summarize_paper
 from quant_desk.portfolio import (
     Recommendation,
     RiskConfig,
@@ -571,6 +572,13 @@ def _cmd_recommend(args: argparse.Namespace) -> int:
                 horizon_days=args.horizon,
             )
         return 0
+    if args.save:
+        with Storage(settings.duckdb_path) as storage:
+            saved = storage.save_paper_recommendations(
+                recommendations,
+                horizon_days=args.horizon,
+            )
+        print(f"saved {saved} recommendations to paper journal")
     _print_recommendations(recommendations)
     if args.notify:
         return _notify_recommendations(
@@ -579,6 +587,82 @@ def _cmd_recommend(args: argparse.Namespace) -> int:
             horizon_days=args.horizon,
         )
     return 0
+
+
+def _print_paper_recommendations(recommendations: Sequence[PaperRecommendation]) -> None:
+    print(
+        f"{'DECISION':16} {'SYMBOL':10} {'SIDE':5} {'RES':4} {'ENTRY':>10} "
+        f"{'EXIT':>10} {'REASON':8} {'RETURN':>9} {'R':>7}"
+    )
+    for recommendation in recommendations:
+        exit_price = (
+            f"{recommendation.exit_price:10.2f}" if recommendation.exit_price is not None else ""
+        )
+        reason = recommendation.exit_reason or "open"
+        realized = (
+            f"{recommendation.realized_return:9.4f}"
+            if recommendation.realized_return is not None
+            else ""
+        )
+        r_multiple = (
+            f"{recommendation.r_multiple:7.3f}" if recommendation.r_multiple is not None else ""
+        )
+        print(
+            f"{recommendation.decision_ts:%Y-%m-%d %H:%M} "
+            f"{recommendation.symbol:10} {recommendation.side:5} "
+            f"{recommendation.resolution:4} {recommendation.entry:10.2f} "
+            f"{exit_price} {reason:8} {realized} {r_multiple}"
+        )
+
+
+def _cmd_paper_list(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    with Storage(settings.duckdb_path, read_only=True) as storage:
+        recommendations = storage.read_paper_recommendations(open_only=args.open)
+    if not recommendations:
+        print("paper journal is empty")
+        return 0
+    _print_paper_recommendations(recommendations)
+    stats = summarize_paper(recommendations)
+    print(
+        f"closed {stats.closed} | win rate {stats.win_rate:.1%} | "
+        f"avg return {stats.average_return:.2%} | total R {stats.total_r:.2f} | "
+        f"targets {stats.targets} | stops {stats.stops} | horizons {stats.horizons}"
+    )
+    return 0
+
+
+def _cmd_paper_evaluate(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    with Storage(settings.duckdb_path) as storage:
+        outcomes, skipped = evaluate_open_recommendations(storage)
+        recommendations = storage.read_paper_recommendations()
+    if outcomes:
+        print(f"evaluated {len(outcomes)} paper recommendations")
+        for outcome in outcomes:
+            print(
+                f"{outcome.recommendation.symbol:10} {outcome.recommendation.side:5} "
+                f"{outcome.exit_reason:8} {outcome.realized_return:9.4f} "
+                f"{outcome.r_multiple:7.3f}"
+            )
+    else:
+        print("no paper recommendations ready to evaluate")
+    if skipped:
+        print(f"skipped {skipped} recommendations without enough candle data")
+    stats = summarize_paper(recommendations)
+    print(
+        f"closed {stats.closed} | win rate {stats.win_rate:.1%} | "
+        f"avg return {stats.average_return:.2%} | total R {stats.total_r:.2f}"
+    )
+    return 0
+
+
+def _cmd_paper(args: argparse.Namespace) -> int:
+    if args.paper_command == "list":
+        return _cmd_paper_list(args)
+    if args.paper_command == "evaluate":
+        return _cmd_paper_evaluate(args)
+    raise ValueError(f"unknown paper command: {args.paper_command}")
 
 
 def _cmd_quality(args: argparse.Namespace) -> int:
@@ -1068,6 +1152,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="send the recommendation summary to Telegram",
     )
+    recommend.add_argument(
+        "--save",
+        action="store_true",
+        help="save the recommendations to the paper-trading journal",
+    )
+
+    paper = subparsers.add_parser("paper", help="inspect and evaluate the paper-trading journal")
+    _add_common_overrides(paper)
+    paper_sub = paper.add_subparsers(dest="paper_command", required=True)
+    paper_list = paper_sub.add_parser("list", help="list logged paper recommendations")
+    paper_list.add_argument("--open", action="store_true", help="show open recommendations only")
+    paper_sub.add_parser("evaluate", help="evaluate open recommendations against candles")
 
     quality = subparsers.add_parser("quality", help="run candle data-quality checks")
     _add_common_overrides(quality)
@@ -1185,6 +1281,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_signals(args)
     if args.command == "recommend":
         return _cmd_recommend(args)
+    if args.command == "paper":
+        return _cmd_paper(args)
     if args.command == "quality":
         return _cmd_quality(args)
     if args.command == "fallback":

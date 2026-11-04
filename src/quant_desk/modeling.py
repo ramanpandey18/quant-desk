@@ -96,7 +96,7 @@ def decision_timestamp(
     return decision
 
 
-def _select_decision_rows(
+def select_decision_rows(
     rows: Sequence[Sequence[object]],
     *,
     ts_index: int,
@@ -430,7 +430,7 @@ def evaluate_walk_forward(
     if decision_time_utc is None:
         timed_rows = [(row[ts_index], row) for row in rows]
     else:
-        selected_rows, decision_times = _select_decision_rows(
+        selected_rows, decision_times = select_decision_rows(
             rows,
             ts_index=ts_index,
             symbol_index=symbol_index,

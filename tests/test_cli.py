@@ -64,6 +64,19 @@ def test_recommend_parser_defaults() -> None:
     assert args.max_positions == 3
     assert args.max_total_loss == 0.02
     assert args.decision_time.isoformat() == "15:30:00"
+    assert args.save is False
+    assert args.notify is False
+
+
+def test_paper_parser_defaults() -> None:
+    args = build_parser().parse_args(["paper", "list"])
+    assert args.paper_command == "list"
+    assert args.open is False
+
+
+def test_paper_parser_evaluate() -> None:
+    args = build_parser().parse_args(["paper", "evaluate"])
+    assert args.paper_command == "evaluate"
 
 
 def test_quality_parser_supports_derivative_dataset() -> None:

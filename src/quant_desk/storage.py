@@ -21,10 +21,12 @@ from quant_desk.models import (
     LabelValue,
     NewsItem,
     OpenInterest,
+    PaperRecommendation,
     QualityIssue,
     TickerSnapshot,
     utc_now,
 )
+from quant_desk.portfolio import Recommendation
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +192,30 @@ CREATE TABLE IF NOT EXISTS quality_issues (
     details VARCHAR NOT NULL,
     ts TIMESTAMP,
     detected_at TIMESTAMP NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS paper_recommendations (
+    decision_ts TIMESTAMP NOT NULL,
+    symbol VARCHAR NOT NULL,
+    side VARCHAR NOT NULL,
+    resolution VARCHAR NOT NULL,
+    horizon_days INTEGER NOT NULL,
+    entry DOUBLE NOT NULL,
+    stop DOUBLE NOT NULL,
+    target DOUBLE NOT NULL,
+    stop_pct DOUBLE NOT NULL,
+    target_pct DOUBLE NOT NULL,
+    notional DOUBLE NOT NULL,
+    weight DOUBLE NOT NULL,
+    expected_return DOUBLE NOT NULL,
+    probability_up DOUBLE NOT NULL,
+    created_at TIMESTAMP NOT NULL,
+    exit_ts TIMESTAMP,
+    exit_price DOUBLE,
+    exit_reason VARCHAR,
+    realized_return DOUBLE,
+    r_multiple DOUBLE,
+    PRIMARY KEY (decision_ts, symbol, resolution)
 );
 """
 
@@ -756,6 +782,118 @@ class Storage:
         ).fetchall()
         return {(row[0], row[1]): float(row[2]) for row in rows}
 
+    def save_paper_recommendations(
+        self,
+        recommendations: Sequence[Recommendation],
+        *,
+        horizon_days: int,
+        created_at: datetime | None = None,
+    ) -> int:
+        if not recommendations:
+            return 0
+        created = created_at or utc_now()
+        self._con.executemany(
+            """
+            INSERT OR REPLACE INTO paper_recommendations (
+                decision_ts, symbol, side, resolution, horizon_days, entry, stop,
+                target, stop_pct, target_pct, notional, weight, expected_return,
+                probability_up, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    recommendation.decision_ts,
+                    recommendation.symbol,
+                    recommendation.side,
+                    recommendation.resolution,
+                    horizon_days,
+                    recommendation.entry,
+                    recommendation.stop,
+                    recommendation.target,
+                    recommendation.stop_pct,
+                    recommendation.target_pct,
+                    recommendation.notional,
+                    recommendation.weight,
+                    recommendation.expected_return,
+                    recommendation.probability_up,
+                    created,
+                )
+                for recommendation in recommendations
+            ],
+        )
+        return len(recommendations)
+
+    def read_paper_recommendations(
+        self,
+        *,
+        open_only: bool = False,
+    ) -> list[PaperRecommendation]:
+        query = """
+            SELECT decision_ts, symbol, side, resolution, horizon_days, entry, stop,
+                   target, stop_pct, target_pct, notional, weight, expected_return,
+                   probability_up, created_at, exit_ts, exit_price, exit_reason,
+                   realized_return, r_multiple
+            FROM paper_recommendations
+        """
+        if open_only:
+            query += " WHERE exit_ts IS NULL"
+        query += " ORDER BY decision_ts DESC, symbol, resolution"
+        rows = self._con.execute(query).fetchall()
+        return [
+            PaperRecommendation(
+                decision_ts=_as_utc(row[0]),
+                symbol=row[1],
+                side=row[2],
+                resolution=row[3],
+                horizon_days=row[4],
+                entry=row[5],
+                stop=row[6],
+                target=row[7],
+                stop_pct=row[8],
+                target_pct=row[9],
+                notional=row[10],
+                weight=row[11],
+                expected_return=row[12],
+                probability_up=row[13],
+                created_at=_as_utc(row[14]),
+                exit_ts=_as_utc(row[15]),
+                exit_price=row[16],
+                exit_reason=row[17],
+                realized_return=row[18],
+                r_multiple=row[19],
+            )
+            for row in rows
+        ]
+
+    def update_paper_outcome(
+        self,
+        recommendation: PaperRecommendation,
+        *,
+        exit_ts: datetime,
+        exit_price: float,
+        exit_reason: str,
+        realized_return: float,
+        r_multiple: float,
+    ) -> None:
+        self._con.execute(
+            """
+            UPDATE paper_recommendations
+            SET exit_ts = ?, exit_price = ?, exit_reason = ?,
+                realized_return = ?, r_multiple = ?
+            WHERE decision_ts = ? AND symbol = ? AND resolution = ?
+            """,
+            [
+                exit_ts,
+                exit_price,
+                exit_reason,
+                realized_return,
+                r_multiple,
+                recommendation.decision_ts,
+                recommendation.symbol,
+                recommendation.resolution,
+            ],
+        )
+
     def read_candles(
         self,
         symbol: str,
@@ -903,6 +1041,7 @@ class Storage:
             "context_series",
             "news_items",
             "ingest_runs",
+            "paper_recommendations",
         ):
             target = directory / f"{table}.parquet"
             escaped = str(target.resolve()).replace("'", "''")

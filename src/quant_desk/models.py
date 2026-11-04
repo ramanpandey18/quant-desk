@@ -283,6 +283,30 @@ class NewsItem:
 
 
 @dataclass(frozen=True, slots=True)
+class PaperRecommendation:
+    decision_ts: datetime
+    symbol: str
+    side: str
+    resolution: str
+    horizon_days: int
+    entry: float
+    stop: float
+    target: float
+    stop_pct: float
+    target_pct: float
+    notional: float
+    weight: float
+    expected_return: float
+    probability_up: float
+    created_at: datetime
+    exit_ts: datetime | None = None
+    exit_price: float | None = None
+    exit_reason: str | None = None
+    realized_return: float | None = None
+    r_multiple: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class QualityIssue:
     symbol: str
     resolution: str
