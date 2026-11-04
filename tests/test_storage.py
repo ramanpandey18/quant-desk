@@ -107,6 +107,8 @@ def test_latest_closes(tmp_path: Path) -> None:
         storage.upsert_candles([_candle(0, close=100.0), _candle(1, close=120.0)])
         closes = storage.latest_closes(["BTCUSD"], ["1d"])
         assert closes[("BTCUSD", "1d")] == 120.0
+        times = storage.latest_candle_times(["BTCUSD"], ["1d"])
+        assert times[("BTCUSD", "1d")] == datetime(2026, 1, 2, tzinfo=UTC)
 
 
 def test_watchlist_roundtrip_preserves_added_at(tmp_path: Path) -> None:

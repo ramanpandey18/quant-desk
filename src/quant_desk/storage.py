@@ -958,6 +958,29 @@ class Storage:
             ],
         )
 
+    def latest_candle_times(
+        self,
+        symbols: Sequence[str],
+        resolutions: Sequence[str],
+        *,
+        venue: str = VENUE,
+    ) -> dict[tuple[str, str], datetime]:
+        if not symbols or not resolutions:
+            return {}
+        symbol_sql = ", ".join(_sql_string(symbol) for symbol in symbols)
+        resolution_sql = ", ".join(_sql_string(resolution) for resolution in resolutions)
+        rows = self._con.execute(
+            f"""
+            SELECT symbol, resolution, MAX(ts)
+            FROM candles
+            WHERE venue = ? AND symbol IN ({symbol_sql})
+              AND resolution IN ({resolution_sql})
+            GROUP BY symbol, resolution
+            """,
+            [venue],
+        ).fetchall()
+        return {(row[0], row[1]): _as_utc(row[2]) for row in rows}
+
     def read_candles(
         self,
         symbol: str,
