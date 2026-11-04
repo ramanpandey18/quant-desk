@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from quant_desk.analysis import AssetAnalysis, analysis_payload, analyze_asset
 from quant_desk.config import Settings, load_fallback_config, load_universe
 from quant_desk.constants import SUPPORTED_RESOLUTIONS
 from quant_desk.context.client import ContextClient
@@ -651,6 +652,119 @@ def _cmd_recommend(args: argparse.Namespace) -> int:
     return notify_status
 
 
+def _format_optional(value: float | None, digits: int = 4) -> str:
+    return "-" if value is None else f"{value:.{digits}f}"
+
+
+def _print_analysis(analysis: AssetAnalysis) -> None:
+    symbol = analysis.symbol or analysis.asset
+    print(
+        f"{symbol} ({analysis.asset}) | status={analysis.status} | "
+        f"universe={analysis.in_universe} | tradeable={analysis.tradeable}"
+    )
+    if analysis.watchlist is not None:
+        print(f"watchlist={analysis.watchlist.status}: {analysis.watchlist.symbol}")
+    print(
+        f"decision={analysis.decision_ts.isoformat() if analysis.decision_ts else '-'} | "
+        f"horizon={analysis.horizon_days}d | "
+        f"price={_format_optional(analysis.latest_price, 2)}"
+    )
+    if analysis.data_as_of:
+        freshness = ", ".join(
+            f"{resolution}={value.isoformat()}"
+            for resolution, value in sorted(analysis.data_as_of.items())
+        )
+        print(f"data_as_of: {freshness}")
+    if analysis.signals:
+        print(
+            f"\n{'RES':4} {'DECISION':20} {'EXPECTED':>10} {'PROB_UP':>8} {'TRAIN':>8}"
+        )
+        for signal in analysis.signals:
+            print(
+                f"{signal.resolution:4} {signal.decision_ts:%Y-%m-%d %H:%M} "
+                f"{signal.expected_return:10.4f} {signal.probability_up:8.3f} "
+                f"{signal.train_rows:8d}"
+            )
+    if analysis.aggregate is not None:
+        print(
+            f"\nblend: expected={analysis.aggregate.expected_return:.2%} "
+            f"prob_up={analysis.aggregate.probability_up:.1%} "
+            f"atr={_format_optional(analysis.aggregate.atr_pct)}"
+        )
+    print("\nrecommendation:")
+    if analysis.recommendation is not None:
+        item = analysis.recommendation
+        print(
+            f"  {item.side.upper()} {item.symbol} {item.resolution} "
+            f"entry={item.entry:.2f} stop={item.stop:.2f} target={item.target:.2f}"
+        )
+        print(
+            f"  stop={item.stop_pct:.2%} target={item.target_pct:.2%} "
+            f"notional={item.notional:.2f} weight={item.weight:.2%} "
+            f"expected={item.expected_return:.2%} prob_up={item.probability_up:.1%}"
+        )
+    else:
+        for reason in analysis.reasons:
+            print(f"  no trade: {reason}")
+
+    for title, values in (
+        ("technicals", analysis.technicals),
+        ("derivatives", analysis.derivatives),
+        ("macro", analysis.macro),
+        ("sentiment", analysis.sentiment),
+    ):
+        print(f"\n{title}:")
+        for name, value in values.items():
+            print(f"  {name:26} {_format_optional(value)}")
+
+    print(
+        f"\nfundamentals: {analysis.fundamentals.get('status', 'unavailable')} "
+        f"({analysis.fundamentals.get('notes', '')})"
+    )
+    if analysis.warnings:
+        print("\nwarnings:")
+        for warning in analysis.warnings:
+            print(f"  - {warning}")
+
+
+def _risk_config_from_args(args: argparse.Namespace) -> RiskConfig:
+    return RiskConfig(
+        capital=args.capital,
+        deployment_fraction=args.deployment,
+        max_positions=args.max_positions,
+        max_asset_fraction=args.max_asset_fraction,
+        max_total_loss_fraction=args.max_total_loss,
+        min_expected_return=args.min_expected_return,
+        min_probability=args.min_probability,
+        atr_stop_multiple=args.atr_stop_multiple,
+        min_stop_pct=args.min_stop_pct,
+        max_stop_pct=args.max_stop_pct,
+    )
+
+
+def _cmd_analyze(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    universe = load_universe(Path(args.config))
+    with Storage(settings.duckdb_path, read_only=True) as storage:
+        analysis = analyze_asset(
+            storage,
+            universe,
+            args.asset,
+            horizon_days=args.horizon,
+            decision_time_utc=args.decision_time,
+            risk=_risk_config_from_args(args),
+            min_train_rows=args.min_train_rows,
+            gbm_iterations=args.gbm_iterations,
+            gbm_learning_rate=args.gbm_learning_rate,
+            gbm_leaves=args.gbm_leaves,
+        )
+    if args.json:
+        print(json.dumps(analysis_payload(analysis), sort_keys=True))
+    else:
+        _print_analysis(analysis)
+    return 1 if analysis.status == "not_found" else 0
+
+
 def _print_paper_recommendations(recommendations: Sequence[PaperRecommendation]) -> None:
     print(
         f"{'DECISION':16} {'SYMBOL':10} {'SIDE':5} {'RES':4} {'ENTRY':>10} "
@@ -1225,6 +1339,48 @@ def build_parser() -> argparse.ArgumentParser:
         help="print a machine-readable JSON payload",
     )
 
+    analyze = subparsers.add_parser(
+        "analyze",
+        help="analyze one asset using technical, derivatives, and macro signals",
+    )
+    _add_common_overrides(analyze)
+    analyze.add_argument("asset", help="asset or symbol, e.g. BTC, BTCUSD, ETH")
+    analyze.add_argument("--horizon", type=int, default=7, help="forward-return horizon in days")
+    analyze.add_argument(
+        "--decision-time",
+        type=_parse_decision_time,
+        default="21:00",
+        help="decision time in IST, HH:MM (default: 21:00)",
+    )
+    analyze.add_argument("--min-train-rows", type=int, default=200)
+    analyze.add_argument(
+        "--gbm-iterations", type=int, default=DEFAULT_GBM_ITERATIONS
+    )
+    analyze.add_argument(
+        "--gbm-learning-rate", type=float, default=DEFAULT_GBM_LEARNING_RATE
+    )
+    analyze.add_argument("--gbm-leaves", type=int, default=DEFAULT_GBM_LEAVES)
+    analyze.add_argument("--capital", type=float, default=100000.0)
+    analyze.add_argument(
+        "--deployment",
+        type=float,
+        default=0.05,
+        help="maximum gross notional as a fraction of capital (default: 0.05)",
+    )
+    analyze.add_argument("--max-positions", type=int, default=3)
+    analyze.add_argument("--max-asset-fraction", type=float, default=0.15)
+    analyze.add_argument("--max-total-loss", type=float, default=0.02)
+    analyze.add_argument("--min-expected-return", type=float, default=0.005)
+    analyze.add_argument("--min-probability", type=float, default=0.55)
+    analyze.add_argument("--atr-stop-multiple", type=float, default=2.0)
+    analyze.add_argument("--min-stop-pct", type=float, default=0.01)
+    analyze.add_argument("--max-stop-pct", type=float, default=0.15)
+    analyze.add_argument(
+        "--json",
+        action="store_true",
+        help="print a machine-readable JSON payload",
+    )
+
     paper = subparsers.add_parser("paper", help="inspect and evaluate the paper-trading journal")
     _add_common_overrides(paper)
     paper_sub = paper.add_subparsers(dest="paper_command", required=True)
@@ -1348,6 +1504,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_signals(args)
     if args.command == "recommend":
         return _cmd_recommend(args)
+    if args.command == "analyze":
+        return _cmd_analyze(args)
     if args.command == "paper":
         return _cmd_paper(args)
     if args.command == "quality":

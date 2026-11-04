@@ -119,6 +119,15 @@ def test_recommendation_payload_serializes_trade() -> None:
     ]
 
 
+def test_analyze_parser_defaults() -> None:
+    args = build_parser().parse_args(["analyze", "BTC"])
+    assert args.asset == "BTC"
+    assert args.horizon == 7
+    assert args.decision_time.isoformat() == "15:30:00"
+    assert args.min_train_rows == 200
+    assert args.json is False
+
+
 def test_paper_parser_defaults() -> None:
     args = build_parser().parse_args(["paper", "list"])
     assert args.paper_command == "list"

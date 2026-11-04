@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import duckdb
 import pytest
 
 from quant_desk.models import Candle, FundingRate, Instrument, OpenInterest
@@ -149,6 +150,16 @@ def test_read_only_storage_opens_existing_database(tmp_path: Path) -> None:
     with Storage(path, read_only=True) as storage:
         assert storage.coverage() == []
         assert storage.read_candles("BTCUSD", "1d") == []
+
+
+def test_read_watchlist_handles_old_database(tmp_path: Path) -> None:
+    path = tmp_path / "old.duckdb"
+    con = duckdb.connect(str(path))
+    con.execute("CREATE TABLE legacy (id INTEGER)")
+    con.close()
+
+    with Storage(path, read_only=True) as storage:
+        assert storage.read_watchlist() == []
 
 
 def test_instruments_and_parquet_export(tmp_path: Path) -> None:

@@ -833,7 +833,10 @@ class Storage:
             query += " WHERE symbol = ?"
             params.append(symbol.upper())
         query += " ORDER BY symbol"
-        rows = self._con.execute(query, params).fetchall()
+        try:
+            rows = self._con.execute(query, params).fetchall()
+        except duckdb.CatalogException:
+            return []
         return [
             WatchlistEntry(
                 symbol=row[0],
