@@ -185,8 +185,10 @@ launchctl print "gui/$(id -u)/com.quantdesk.nightly"
 ```
 
 On an IST machine this runs at 21:00 IST (15:30 UTC). Logs go to
-`data/nightly.log` and `data/nightly.err.log`. Telegram alerts are enabled by
-default; disable them with `QUANT_DESK_NOTIFY=0 ./scripts/install_scheduler.sh`.
+`data/nightly.log` and `data/nightly.err.log`. Telegram alerts are enabled
+automatically when `.env` contains both `QUANT_DESK_TELEGRAM_BOT_TOKEN` and
+`QUANT_DESK_TELEGRAM_CHAT_ID`; override with
+`QUANT_DESK_NOTIFY=0 ./scripts/install_scheduler.sh` (or `1` to force).
 Remove the job with `./scripts/uninstall_scheduler.sh`.
 
 Export the DuckDB tables to Parquet:

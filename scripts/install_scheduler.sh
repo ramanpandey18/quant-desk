@@ -5,8 +5,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LABEL="com.quantdesk.nightly"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 UID_VALUE="$(id -u)"
-NOTIFY="${QUANT_DESK_NOTIFY:-1}"
 LOG_DIR="$ROOT/data"
+DEFAULT_NOTIFY=0
+if [[ -f "$ROOT/.env" ]] && grep -q '^QUANT_DESK_TELEGRAM_BOT_TOKEN=..' "$ROOT/.env" && grep -q '^QUANT_DESK_TELEGRAM_CHAT_ID=..' "$ROOT/.env"; then
+  DEFAULT_NOTIFY=1
+fi
+NOTIFY="${QUANT_DESK_NOTIFY:-$DEFAULT_NOTIFY}"
 mkdir -p "$HOME/Library/LaunchAgents" "$LOG_DIR"
 
 "$(command -v python3)" - "$ROOT" "$PLIST" "$NOTIFY" "$HOME" <<'PY'
