@@ -188,5 +188,35 @@ def test_instruments_and_parquet_export(tmp_path: Path) -> None:
         )
         storage.upsert_candles([_candle(0), _candle(1)])
         paths = storage.export_parquet(tmp_path / "parquet")
-        assert len(paths) == 12
+        assert len(paths) == 13
         assert all(path.exists() for path in paths)
+
+
+def test_nightly_run_ledger(tmp_path: Path) -> None:
+    start = datetime(2026, 1, 1, 15, 30, tzinfo=UTC)
+    with Storage(tmp_path / "test.duckdb") as storage:
+        storage.start_nightly_run(
+            "run-1",
+            started_at=start,
+            refresh_start=start - timedelta(days=30),
+            refresh_end=start,
+        )
+        storage.finish_nightly_run(
+            "run-1",
+            finished_at=start + timedelta(minutes=2),
+            status="degraded",
+            signals=4,
+            recommendations=1,
+            saved=1,
+            paper_evaluated=2,
+            paper_skipped=0,
+            warnings=["context failed"],
+        )
+        runs = storage.read_nightly_runs()
+    assert len(runs) == 1
+    assert runs[0].run_id == "run-1"
+    assert runs[0].status == "degraded"
+    assert runs[0].signals == 4
+    assert runs[0].recommendations == 1
+    assert runs[0].saved == 1
+    assert runs[0].warnings == ("context failed",)

@@ -325,6 +325,23 @@ class PaperRecommendation:
 
 
 @dataclass(frozen=True, slots=True)
+class NightlyRun:
+    run_id: str
+    started_at: datetime
+    finished_at: datetime | None
+    status: str
+    refresh_start: datetime | None
+    refresh_end: datetime | None
+    signals: int
+    recommendations: int
+    saved: int
+    paper_evaluated: int
+    paper_skipped: int
+    warnings: tuple[str, ...]
+    error: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class QualityIssue:
     symbol: str
     resolution: str

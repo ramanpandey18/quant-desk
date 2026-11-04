@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import logging
 import tempfile
 import uuid
@@ -24,6 +25,7 @@ from quant_desk.models import (
     Instrument,
     LabelValue,
     NewsItem,
+    NightlyRun,
     OpenInterest,
     PaperRecommendation,
     QualityIssue,
@@ -233,6 +235,22 @@ CREATE TABLE IF NOT EXISTS paper_recommendations (
     fee_bps DOUBLE NOT NULL DEFAULT 5.0,
     slippage_bps DOUBLE NOT NULL DEFAULT 3.0,
     PRIMARY KEY (decision_ts, symbol, resolution)
+);
+
+CREATE TABLE IF NOT EXISTS nightly_runs (
+    run_id VARCHAR PRIMARY KEY,
+    started_at TIMESTAMP NOT NULL,
+    finished_at TIMESTAMP,
+    status VARCHAR NOT NULL,
+    refresh_start TIMESTAMP,
+    refresh_end TIMESTAMP,
+    signals INTEGER NOT NULL DEFAULT 0,
+    recommendations INTEGER NOT NULL DEFAULT 0,
+    saved INTEGER NOT NULL DEFAULT 0,
+    paper_evaluated INTEGER NOT NULL DEFAULT 0,
+    paper_skipped INTEGER NOT NULL DEFAULT 0,
+    warnings VARCHAR,
+    error VARCHAR
 );
 """
 
@@ -1015,6 +1033,91 @@ class Storage:
             ],
         )
 
+    def start_nightly_run(
+        self,
+        run_id: str,
+        *,
+        started_at: datetime,
+        refresh_start: datetime,
+        refresh_end: datetime,
+    ) -> None:
+        self._con.execute(
+            """
+            INSERT INTO nightly_runs (
+                run_id, started_at, status, refresh_start, refresh_end
+            ) VALUES (?, ?, 'running', ?, ?)
+            """,
+            [run_id, started_at, refresh_start, refresh_end],
+        )
+
+    def finish_nightly_run(
+        self,
+        run_id: str,
+        *,
+        finished_at: datetime,
+        status: str,
+        signals: int,
+        recommendations: int,
+        saved: int,
+        paper_evaluated: int,
+        paper_skipped: int,
+        warnings: Sequence[str],
+        error: str | None = None,
+    ) -> None:
+        self._con.execute(
+            """
+            UPDATE nightly_runs
+            SET finished_at = ?, status = ?, signals = ?, recommendations = ?,
+                saved = ?, paper_evaluated = ?, paper_skipped = ?,
+                warnings = ?, error = ?
+            WHERE run_id = ?
+            """,
+            [
+                finished_at,
+                status,
+                signals,
+                recommendations,
+                saved,
+                paper_evaluated,
+                paper_skipped,
+                json.dumps(list(warnings)),
+                error,
+                run_id,
+            ],
+        )
+
+    def read_nightly_runs(self, *, limit: int = 20) -> list[NightlyRun]:
+        rows = self._con.execute(
+            """
+            SELECT run_id, started_at, finished_at, status, refresh_start,
+                   refresh_end, signals, recommendations, saved,
+                   paper_evaluated, paper_skipped, warnings, error
+            FROM nightly_runs
+            ORDER BY started_at DESC
+            LIMIT ?
+            """,
+            [limit],
+        ).fetchall()
+        return [
+            NightlyRun(
+                run_id=row[0],
+                started_at=_as_utc(row[1]),
+                finished_at=_as_utc(row[2]),
+                status=row[3],
+                refresh_start=_as_utc(row[4]),
+                refresh_end=_as_utc(row[5]),
+                signals=row[6],
+                recommendations=row[7],
+                saved=row[8],
+                paper_evaluated=row[9],
+                paper_skipped=row[10],
+                warnings=tuple(json.loads(row[11] or "[]")),
+                error=row[12],
+            )
+            for row in rows
+            if row[1] is not None
+        ]
+
     def latest_candle_times(
         self,
         symbols: Sequence[str],
@@ -1187,6 +1290,7 @@ class Storage:
             "ingest_runs",
             "watchlist",
             "paper_recommendations",
+            "nightly_runs",
         ):
             target = directory / f"{table}.parquet"
             escaped = str(target.resolve()).replace("'", "''")
