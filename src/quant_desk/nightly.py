@@ -15,13 +15,14 @@ from quant_desk.context.config import load_context_config
 from quant_desk.context.ingest import ContextIngestor
 from quant_desk.features import DEFAULT_HORIZONS, FeatureBuilder, FeatureBuildResult
 from quant_desk.ingestion.delta import DeltaIngestor
-from quant_desk.models import IngestResult, utc_now
+from quant_desk.models import DecisionLogEntry, IngestResult, utc_now
 from quant_desk.paper import (
     PaperStats,
     evaluate_open_recommendations,
     summarize_paper,
 )
 from quant_desk.portfolio import (
+    AggregateSignal,
     Recommendation,
     RiskConfig,
     aggregate_signals,
@@ -91,6 +92,49 @@ def _feature_warnings(results: list[FeatureBuildResult]) -> list[str]:
         for result in results
         if result.status != "success"
     ]
+
+
+def _no_trade_reason(signal: AggregateSignal, risk: RiskConfig) -> str:
+    if (
+        signal.expected_return >= risk.min_expected_return
+        and signal.probability_up >= risk.min_probability
+    ):
+        return "eligible long not selected or risk-capped"
+    if (
+        signal.expected_return <= -risk.min_expected_return
+        and signal.probability_up <= 1 - risk.min_probability
+    ):
+        return "eligible short not selected or risk-capped"
+    return "threshold not met"
+
+
+def _decision_entries(
+    aggregates: list[AggregateSignal],
+    recommendations: list[Recommendation],
+    *,
+    risk: RiskConfig,
+) -> list[DecisionLogEntry]:
+    selected = {recommendation.symbol: recommendation for recommendation in recommendations}
+    recorded_at = utc_now()
+    entries: list[DecisionLogEntry] = []
+    for signal in aggregates:
+        recommendation = selected.get(signal.symbol)
+        entries.append(
+            DecisionLogEntry(
+                decision_ts=signal.decision_ts,
+                symbol=signal.symbol,
+                expected_return=signal.expected_return,
+                probability_up=signal.probability_up,
+                atr_pct=signal.atr_pct,
+                resolutions=signal.resolutions,
+                tradeable=recommendation is not None,
+                side=recommendation.side if recommendation else None,
+                resolution=recommendation.resolution if recommendation else None,
+                reason=("selected" if recommendation else _no_trade_reason(signal, risk)),
+                recorded_at=recorded_at,
+            )
+        )
+    return entries
 
 
 def run_nightly(
@@ -220,11 +264,13 @@ def run_nightly(
             signal_count = len(signals)
             if not signals:
                 warnings.append("no signals produced")
+            aggregates = aggregate_signals(signals)
             recommendations = build_recommendations(
-                aggregate_signals(signals),
+                aggregates,
                 closes,
                 risk,
             )
+            storage.save_decision_log(_decision_entries(aggregates, recommendations, risk=risk))
             if save and recommendations:
                 saved = storage.save_paper_recommendations(
                     recommendations,

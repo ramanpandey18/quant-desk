@@ -20,6 +20,7 @@ from quant_desk.constants import (
 from quant_desk.models import (
     Candle,
     ContextPoint,
+    DecisionLogEntry,
     FeatureValue,
     FundingRate,
     Instrument,
@@ -52,6 +53,7 @@ def _sql_string(value: str) -> str:
 
 def _sql_identifier(value: str) -> str:
     return '"' + value.replace('"', '""') + '"'
+
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS instruments (
@@ -237,6 +239,21 @@ CREATE TABLE IF NOT EXISTS paper_recommendations (
     PRIMARY KEY (decision_ts, symbol, resolution)
 );
 
+CREATE TABLE IF NOT EXISTS decision_log (
+    decision_ts TIMESTAMP NOT NULL,
+    symbol VARCHAR NOT NULL,
+    expected_return DOUBLE NOT NULL,
+    probability_up DOUBLE NOT NULL,
+    atr_pct DOUBLE,
+    resolutions VARCHAR NOT NULL,
+    tradeable BOOLEAN NOT NULL,
+    side VARCHAR,
+    resolution VARCHAR,
+    reason VARCHAR NOT NULL,
+    recorded_at TIMESTAMP NOT NULL,
+    PRIMARY KEY (decision_ts, symbol)
+);
+
 CREATE TABLE IF NOT EXISTS nightly_runs (
     run_id VARCHAR PRIMARY KEY,
     started_at TIMESTAMP NOT NULL,
@@ -269,8 +286,7 @@ class Storage:
 
     def _migrate_schema(self) -> None:
         self._con.execute(
-            "ALTER TABLE paper_recommendations "
-            "ADD COLUMN IF NOT EXISTS gross_return DOUBLE"
+            "ALTER TABLE paper_recommendations ADD COLUMN IF NOT EXISTS gross_return DOUBLE"
         )
         self._con.execute(
             "ALTER TABLE paper_recommendations "
@@ -957,6 +973,72 @@ class Storage:
         )
         return len(recommendations)
 
+    def save_decision_log(
+        self,
+        entries: Sequence[DecisionLogEntry],
+    ) -> int:
+        if not entries:
+            return 0
+        self._con.executemany(
+            """
+            INSERT INTO decision_log (
+                decision_ts, symbol, expected_return, probability_up, atr_pct,
+                resolutions, tradeable, side, resolution, reason, recorded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (decision_ts, symbol) DO NOTHING
+            """,
+            [
+                (
+                    entry.decision_ts,
+                    entry.symbol,
+                    entry.expected_return,
+                    entry.probability_up,
+                    entry.atr_pct,
+                    json.dumps(list(entry.resolutions)),
+                    entry.tradeable,
+                    entry.side,
+                    entry.resolution,
+                    entry.reason,
+                    entry.recorded_at,
+                )
+                for entry in entries
+            ],
+        )
+        return len(entries)
+
+    def read_decision_log(
+        self,
+        *,
+        limit: int | None = None,
+    ) -> list[DecisionLogEntry]:
+        query = """
+            SELECT decision_ts, symbol, expected_return, probability_up, atr_pct,
+                   resolutions, tradeable, side, resolution, reason, recorded_at
+            FROM decision_log
+            ORDER BY decision_ts DESC, symbol
+        """
+        params: list[object] = []
+        if limit is not None:
+            query += " LIMIT ?"
+            params.append(limit)
+        rows = self._con.execute(query, params).fetchall()
+        return [
+            DecisionLogEntry(
+                decision_ts=_as_utc(row[0]),
+                symbol=row[1],
+                expected_return=row[2],
+                probability_up=row[3],
+                atr_pct=row[4],
+                resolutions=tuple(json.loads(row[5])),
+                tradeable=row[6],
+                side=row[7],
+                resolution=row[8],
+                reason=row[9],
+                recorded_at=_as_utc(row[10]),
+            )
+            for row in rows
+        ]
+
     def read_paper_recommendations(
         self,
         *,
@@ -1290,6 +1372,7 @@ class Storage:
             "ingest_runs",
             "watchlist",
             "paper_recommendations",
+            "decision_log",
             "nightly_runs",
         ):
             target = directory / f"{table}.parquet"

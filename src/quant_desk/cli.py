@@ -58,7 +58,11 @@ from quant_desk.onboarding import (
     onboard_asset,
     refresh_asset_data,
 )
-from quant_desk.paper import evaluate_open_recommendations, summarize_paper
+from quant_desk.paper import (
+    build_paper_report,
+    evaluate_open_recommendations,
+    summarize_paper,
+)
 from quant_desk.portfolio import (
     Recommendation,
     RiskConfig,
@@ -70,6 +74,7 @@ from quant_desk.quality import (
     check_storage_derivatives,
     check_storage_features,
 )
+from quant_desk.readiness import check_nightly_readiness
 from quant_desk.signals import Signal, build_signals
 from quant_desk.storage import Storage
 
@@ -231,13 +236,16 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
 
     if args.dataset == "candles":
         start_dt, end_dt = resolve_window(start=args.start, end=args.end, years=args.years)
-        with DeltaClient(
-            settings.delta_base_url,
-            timeout_seconds=settings.delta_timeout_seconds,
-            max_retries=settings.delta_max_retries,
-            pause_seconds=settings.delta_request_pause_seconds,
-            user_agent=settings.user_agent,
-        ) as client, Storage(settings.duckdb_path) as storage:
+        with (
+            DeltaClient(
+                settings.delta_base_url,
+                timeout_seconds=settings.delta_timeout_seconds,
+                max_retries=settings.delta_max_retries,
+                pause_seconds=settings.delta_request_pause_seconds,
+                user_agent=settings.user_agent,
+            ) as client,
+            Storage(settings.duckdb_path) as storage,
+        ):
             ingestor = DeltaIngestor(client, storage, universe, settings)
             results = [
                 ingestor.ingest_candles(
@@ -250,13 +258,16 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
             ]
         return 1 if _print_results(results) else 0
 
-    with DeltaClient(
-        settings.delta_base_url,
-        timeout_seconds=settings.delta_timeout_seconds,
-        max_retries=settings.delta_max_retries,
-        pause_seconds=settings.delta_request_pause_seconds,
-        user_agent=settings.user_agent,
-    ) as client, Storage(settings.duckdb_path) as storage:
+    with (
+        DeltaClient(
+            settings.delta_base_url,
+            timeout_seconds=settings.delta_timeout_seconds,
+            max_retries=settings.delta_max_retries,
+            pause_seconds=settings.delta_request_pause_seconds,
+            user_agent=settings.user_agent,
+        ) as client,
+        Storage(settings.duckdb_path) as storage,
+    ):
         ingestor = DeltaIngestor(client, storage, universe, settings)
         if args.dataset == "instruments":
             results = [ingestor.ingest_instruments(args.symbols)]
@@ -269,13 +280,16 @@ def _cmd_backfill(args: argparse.Namespace) -> int:
     settings = _settings_from_args(args)
     universe = load_universe(args.config)
     start_dt, end_dt = resolve_window(start=args.start, end=args.end, years=args.years)
-    with DeltaClient(
-        settings.delta_base_url,
-        timeout_seconds=settings.delta_timeout_seconds,
-        max_retries=settings.delta_max_retries,
-        pause_seconds=settings.delta_request_pause_seconds,
-        user_agent=settings.user_agent,
-    ) as client, Storage(settings.duckdb_path) as storage:
+    with (
+        DeltaClient(
+            settings.delta_base_url,
+            timeout_seconds=settings.delta_timeout_seconds,
+            max_retries=settings.delta_max_retries,
+            pause_seconds=settings.delta_request_pause_seconds,
+            user_agent=settings.user_agent,
+        ) as client,
+        Storage(settings.duckdb_path) as storage,
+    ):
         ingestor = DeltaIngestor(client, storage, universe, settings)
         results = ingestor.backfill(
             start=start_dt,
@@ -291,13 +305,16 @@ def _cmd_derivatives(args: argparse.Namespace) -> int:
     settings = _settings_from_args(args)
     universe = load_universe(args.config)
     start_dt, end_dt = resolve_window(start=args.start, end=args.end, years=args.years)
-    with DeltaClient(
-        settings.delta_base_url,
-        timeout_seconds=settings.delta_timeout_seconds,
-        max_retries=settings.delta_max_retries,
-        pause_seconds=settings.delta_request_pause_seconds,
-        user_agent=settings.user_agent,
-    ) as client, Storage(settings.duckdb_path) as storage:
+    with (
+        DeltaClient(
+            settings.delta_base_url,
+            timeout_seconds=settings.delta_timeout_seconds,
+            max_retries=settings.delta_max_retries,
+            pause_seconds=settings.delta_request_pause_seconds,
+            user_agent=settings.user_agent,
+        ) as client,
+        Storage(settings.duckdb_path) as storage,
+    ):
         ingestor = DeltaIngestor(client, storage, universe, settings)
         results = ingestor.backfill_derivatives(
             start=start_dt,
@@ -337,11 +354,7 @@ def _print_feature_result(result: FeatureBuildResult) -> None:
 
 def _cmd_dataset(args: argparse.Namespace) -> int:
     settings = _settings_from_args(args)
-    output = (
-        Path(args.output)
-        if args.output
-        else settings.parquet_dir / "training_dataset.parquet"
-    )
+    output = Path(args.output) if args.output else settings.parquet_dir / "training_dataset.parquet"
     with Storage(settings.duckdb_path, read_only=True) as storage:
         path = storage.export_training_dataset(
             output,
@@ -445,9 +458,7 @@ def _cmd_diagnostics(args: argparse.Namespace) -> int:
         return 1
     diagnostics.sort(
         key=lambda result: (
-            abs(result.cross_sectional_ic)
-            if result.cross_sectional_ic is not None
-            else -1.0
+            abs(result.cross_sectional_ic) if result.cross_sectional_ic is not None else -1.0
         ),
         reverse=True,
     )
@@ -708,9 +719,7 @@ def _print_analysis(analysis: AssetAnalysis) -> None:
         )
         print(f"data_as_of: {freshness}")
     if analysis.signals:
-        print(
-            f"\n{'RES':4} {'DECISION':20} {'EXPECTED':>10} {'PROB_UP':>8} {'TRAIN':>8}"
-        )
+        print(f"\n{'RES':4} {'DECISION':20} {'EXPECTED':>10} {'PROB_UP':>8} {'TRAIN':>8}")
         for signal in analysis.signals:
             print(
                 f"{signal.resolution:4} {signal.decision_ts:%Y-%m-%d %H:%M} "
@@ -806,13 +815,16 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
     universe = load_universe(Path(args.config))
     extra_warnings: list[str] = []
     if args.add:
-        with DeltaClient(
-            settings.delta_base_url,
-            timeout_seconds=settings.delta_timeout_seconds,
-            max_retries=settings.delta_max_retries,
-            pause_seconds=settings.delta_request_pause_seconds,
-            user_agent=settings.user_agent,
-        ) as client, Storage(settings.duckdb_path) as storage:
+        with (
+            DeltaClient(
+                settings.delta_base_url,
+                timeout_seconds=settings.delta_timeout_seconds,
+                max_retries=settings.delta_max_retries,
+                pause_seconds=settings.delta_request_pause_seconds,
+                user_agent=settings.user_agent,
+            ) as client,
+            Storage(settings.duckdb_path) as storage,
+        ):
             onboarding = onboard_asset(
                 client,
                 storage,
@@ -845,13 +857,16 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
             )
 
     if args.refresh:
-        with DeltaClient(
-            settings.delta_base_url,
-            timeout_seconds=settings.delta_timeout_seconds,
-            max_retries=settings.delta_max_retries,
-            pause_seconds=settings.delta_request_pause_seconds,
-            user_agent=settings.user_agent,
-        ) as client, Storage(settings.duckdb_path) as storage:
+        with (
+            DeltaClient(
+                settings.delta_base_url,
+                timeout_seconds=settings.delta_timeout_seconds,
+                max_retries=settings.delta_max_retries,
+                pause_seconds=settings.delta_request_pause_seconds,
+                user_agent=settings.user_agent,
+            ) as client,
+            Storage(settings.duckdb_path) as storage,
+        ):
             refreshed = refresh_asset_data(
                 client,
                 storage,
@@ -914,9 +929,7 @@ def _print_paper_recommendations(recommendations: Sequence[PaperRecommendation])
         )
         reason = recommendation.exit_reason or "open"
         gross = (
-            f"{recommendation.gross_return:9.4f}"
-            if recommendation.gross_return is not None
-            else ""
+            f"{recommendation.gross_return:9.4f}" if recommendation.gross_return is not None else ""
         )
         realized = (
             f"{recommendation.realized_return:9.4f}"
@@ -978,19 +991,136 @@ def _cmd_paper_evaluate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_paper_report(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    with Storage(settings.duckdb_path, read_only=True) as storage:
+        recommendations = storage.read_paper_recommendations()
+    if not recommendations:
+        print("paper journal is empty")
+        return 0
+    report = build_paper_report(recommendations)
+    stats = report.stats
+    print(
+        f"closed {stats.closed} | open {report.open_positions} | "
+        f"win rate {stats.win_rate:.1%} | "
+        f"avg gross {stats.average_gross_return:.2%} | "
+        f"avg net {stats.average_return:.2%} | "
+        f"total R {stats.total_r:.2f} | expectancy {report.expectancy_r:.3f}R | "
+        f"max DD {report.max_drawdown_r:.2f}R"
+    )
+    if report.brier_score is not None:
+        print(f"brier score {report.brier_score:.4f} (lower is better)")
+    if report.by_symbol:
+        print("\nby symbol:")
+        print(f"{'SYMBOL':12} {'TRADES':>6} {'WIN':>6} {'AVG NET':>9} {'TOTAL R':>10}")
+        for group in report.by_symbol:
+            print(
+                f"{group.key:12} {group.trades:6d} {group.win_rate:6.1%} "
+                f"{group.average_return:9.2%} {group.total_r:10.2f}"
+            )
+    if report.by_resolution:
+        print("\nby resolution:")
+        print(f"{'RES':6} {'TRADES':>6} {'WIN':>6} {'AVG NET':>9} {'TOTAL R':>10}")
+        for group in report.by_resolution:
+            print(
+                f"{group.key:6} {group.trades:6d} {group.win_rate:6.1%} "
+                f"{group.average_return:9.2%} {group.total_r:10.2f}"
+            )
+    if report.calibration:
+        print("\ncalibration (probability price rises):")
+        print(f"{'BUCKET':10} {'COUNT':>6} {'PRED':>7} {'ACTUAL':>7}")
+        for bucket in report.calibration:
+            print(
+                f"{bucket.lower:.1f}-{bucket.upper:.1f} {bucket.count:6d} "
+                f"{bucket.predicted_up:7.1%} {bucket.actual_up:7.1%}"
+            )
+    return 0
+
+
+def _format_age(value: datetime, *, now: datetime) -> str:
+    age = now - value
+    hours = age.total_seconds() / 3600
+    if hours < 48:
+        return f"{hours:.1f}h old"
+    return f"{hours / 24:.1f}d old"
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    settings = _settings_from_args(args)
+    universe = load_universe(Path(args.config))
+    now = utc_now()
+    with Storage(settings.duckdb_path, read_only=True) as storage:
+        recommendations = storage.read_paper_recommendations()
+        runs = storage.read_nightly_runs(limit=5)
+        decisions = storage.read_decision_log()
+        latest = storage.latest_candle_times(
+            universe.symbol_names,
+            universe.timeframes,
+        )
+        readiness = check_nightly_readiness(
+            storage,
+            universe,
+            as_of=now,
+            run_quality=False,
+        )
+    report = build_paper_report(recommendations)
+    stats = report.stats
+    print(f"quant desk status | {now.isoformat()}")
+    print(f"database {settings.duckdb_path}")
+    print(
+        f"universe {len(universe.symbol_names)} symbols x "
+        f"{', '.join(universe.timeframes)} | decision time configured by nightly"
+    )
+    print(
+        f"paper closed {stats.closed} | open {report.open_positions} | "
+        f"win rate {stats.win_rate:.1%} | net {stats.average_return:.2%} | "
+        f"total R {stats.total_r:.2f}"
+    )
+    tradeable = sum(1 for entry in decisions if entry.tradeable)
+    print(f"decision log {len(decisions)} decisions ({tradeable} tradeable)")
+    print(
+        f"data readiness {'OK' if readiness.ready else 'BLOCKED'} | "
+        f"errors {len(readiness.errors)} | warnings {len(readiness.warnings)}"
+    )
+    for error in readiness.errors[:3]:
+        print(f"  - {error}")
+    print("latest candles:")
+    for symbol in universe.symbol_names:
+        parts: list[str] = []
+        for resolution in universe.timeframes:
+            value = latest.get((symbol, resolution))
+            parts.append(
+                f"{resolution} "
+                + (value.strftime("%Y-%m-%d %H:%M") if value else "missing")
+                + (f" ({_format_age(value, now=now)})" if value else "")
+            )
+        print(f"  {symbol:10} " + " | ".join(parts))
+    if runs:
+        print("recent nightly runs:")
+        for run in runs:
+            finished = run.finished_at.isoformat() if run.finished_at else "running"
+            print(
+                f"  {run.started_at:%Y-%m-%d %H:%M} {run.status:8} "
+                f"signals {run.signals} saved {run.saved} finished {finished}"
+            )
+    else:
+        print("no nightly runs recorded")
+    return 0
+
+
 def _cmd_paper(args: argparse.Namespace) -> int:
     if args.paper_command == "list":
         return _cmd_paper_list(args)
     if args.paper_command == "evaluate":
         return _cmd_paper_evaluate(args)
+    if args.paper_command == "report":
+        return _cmd_paper_report(args)
     raise ValueError(f"unknown paper command: {args.paper_command}")
 
 
 def _print_nightly(result: NightlyResult) -> None:
     print(f"nightly {result.status} | run {result.run_id}")
-    print(
-        f"window {result.refresh_start.isoformat()} -> {result.refresh_end.isoformat()}"
-    )
+    print(f"window {result.refresh_start.isoformat()} -> {result.refresh_end.isoformat()}")
     print(
         f"signals {result.signals} | recommendations {len(result.recommendations)} | "
         f"saved {result.saved}"
@@ -1043,9 +1173,7 @@ def _cmd_nightly(args: argparse.Namespace) -> int:
                 save=args.save,
                 ingest_context=args.ingest_context,
                 context_config_path=(
-                    Path(args.context_config)
-                    if getattr(args, "context_config", None)
-                    else None
+                    Path(args.context_config) if getattr(args, "context_config", None) else None
                 ),
                 fee_bps=args.fee_bps,
                 slippage_bps=args.slippage_bps,
@@ -1131,17 +1259,18 @@ def _cmd_quality(args: argparse.Namespace) -> int:
 
 def _cmd_fallback(args: argparse.Namespace) -> int:
     settings = _settings_from_args(args)
-    fallback_path = Path(
-        getattr(args, "fallback_config", None) or settings.fallback_config_path
-    )
+    fallback_path = Path(getattr(args, "fallback_config", None) or settings.fallback_config_path)
     fallback_config = load_fallback_config(fallback_path)
     start_dt, end_dt = resolve_window(start=args.start, end=args.end, years=args.years)
-    with ContextClient(
-        timeout_seconds=settings.context_timeout_seconds,
-        max_retries=settings.context_max_retries,
-        pause_seconds=settings.context_request_pause_seconds,
-        user_agent=settings.user_agent,
-    ) as client, Storage(settings.duckdb_path) as storage:
+    with (
+        ContextClient(
+            timeout_seconds=settings.context_timeout_seconds,
+            max_retries=settings.context_max_retries,
+            pause_seconds=settings.context_request_pause_seconds,
+            user_agent=settings.user_agent,
+        ) as client,
+        Storage(settings.duckdb_path) as storage,
+    ):
         ingestor = YahooIngestor(client, storage, fallback_config)
         results = ingestor.backfill(
             start=start_dt,
@@ -1155,9 +1284,7 @@ def _cmd_fallback(args: argparse.Namespace) -> int:
 
 def _cmd_context(args: argparse.Namespace) -> int:
     settings = _settings_from_args(args)
-    context_path = Path(
-        getattr(args, "context_config", None) or settings.context_config_path
-    )
+    context_path = Path(getattr(args, "context_config", None) or settings.context_config_path)
     context_config = load_context_config(context_path)
 
     if args.context_command == "coverage":
@@ -1180,17 +1307,28 @@ def _cmd_context(args: argparse.Namespace) -> int:
             print()
             print(f"{'SOURCE':16} {'ITEMS':>6}  {'FIRST':19}  {'LAST':19}")
             for row in news:
-                first = row["first_published"].strftime("%Y-%m-%d %H:%M:%S") if row["first_published"] else "-"
-                last = row["last_published"].strftime("%Y-%m-%d %H:%M:%S") if row["last_published"] else "-"
+                first = (
+                    row["first_published"].strftime("%Y-%m-%d %H:%M:%S")
+                    if row["first_published"]
+                    else "-"
+                )
+                last = (
+                    row["last_published"].strftime("%Y-%m-%d %H:%M:%S")
+                    if row["last_published"]
+                    else "-"
+                )
                 print(f"{row['source']:16} {row['rows']:6d}  {first:19}  {last:19}")
         return 0
 
-    with ContextClient(
-        timeout_seconds=settings.context_timeout_seconds,
-        max_retries=settings.context_max_retries,
-        pause_seconds=settings.context_request_pause_seconds,
-        user_agent=settings.user_agent,
-    ) as client, Storage(settings.duckdb_path) as storage:
+    with (
+        ContextClient(
+            timeout_seconds=settings.context_timeout_seconds,
+            max_retries=settings.context_max_retries,
+            pause_seconds=settings.context_request_pause_seconds,
+            user_agent=settings.user_agent,
+        ) as client,
+        Storage(settings.duckdb_path) as storage,
+    ):
         ingestor = ContextIngestor(client, storage, context_config)
         if args.context_command == "all":
             results = ingestor.ingest_all()
@@ -1252,7 +1390,9 @@ def build_parser() -> argparse.ArgumentParser:
     init_db = subparsers.add_parser("init-db", help="create the DuckDB schema")
     _add_common_overrides(init_db)
 
-    coverage = subparsers.add_parser("coverage", help="show candle coverage by symbol and timeframe")
+    coverage = subparsers.add_parser(
+        "coverage", help="show candle coverage by symbol and timeframe"
+    )
     _add_common_overrides(coverage)
 
     export = subparsers.add_parser("export", help="export DuckDB tables to Parquet")
@@ -1276,7 +1416,9 @@ def build_parser() -> argparse.ArgumentParser:
     candles.add_argument("--resolution", choices=sorted(SUPPORTED_RESOLUTIONS), required=True)
     candles.add_argument("--start", help="UTC ISO date/time, e.g. 2024-01-01")
     candles.add_argument("--end", help="UTC ISO date/time (default: now)")
-    candles.add_argument("--years", type=float, default=3.0, help="window size if --start is omitted")
+    candles.add_argument(
+        "--years", type=float, default=3.0, help="window size if --start is omitted"
+    )
 
     backfill = subparsers.add_parser("backfill", help="backfill all configured symbols/timeframes")
     _add_common_overrides(backfill)
@@ -1289,7 +1431,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     backfill.add_argument("--start", help="UTC ISO date/time")
     backfill.add_argument("--end", help="UTC ISO date/time (default: now)")
-    backfill.add_argument("--years", type=float, default=3.0, help="window size if --start is omitted")
+    backfill.add_argument(
+        "--years", type=float, default=3.0, help="window size if --start is omitted"
+    )
 
     derivatives = subparsers.add_parser(
         "derivatives",
@@ -1417,7 +1561,9 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"gradient-boosting max leaves (default: {DEFAULT_GBM_LEAVES})",
     )
     evaluate.add_argument("--n-folds", type=int, default=3, help="walk-forward folds (default: 3)")
-    evaluate.add_argument("--test-days", type=int, default=30, help="test window days (default: 30)")
+    evaluate.add_argument(
+        "--test-days", type=int, default=30, help="test window days (default: 30)"
+    )
     evaluate.add_argument(
         "--min-train-days",
         type=int,
@@ -1531,12 +1677,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="decision time in IST, HH:MM (default: 21:00)",
     )
     recommend.add_argument("--min-train-rows", type=int, default=200)
-    recommend.add_argument(
-        "--gbm-iterations", type=int, default=DEFAULT_GBM_ITERATIONS
-    )
-    recommend.add_argument(
-        "--gbm-learning-rate", type=float, default=DEFAULT_GBM_LEARNING_RATE
-    )
+    recommend.add_argument("--gbm-iterations", type=int, default=DEFAULT_GBM_ITERATIONS)
+    recommend.add_argument("--gbm-learning-rate", type=float, default=DEFAULT_GBM_LEARNING_RATE)
     recommend.add_argument("--gbm-leaves", type=int, default=DEFAULT_GBM_LEAVES)
     recommend.add_argument("--capital", type=float, default=100000.0)
     recommend.add_argument(
@@ -1573,10 +1715,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--slippage-bps",
         type=float,
         default=DEFAULT_PAPER_SLIPPAGE_BPS,
-        help=(
-            "slippage per side in basis points "
-            f"(default: {DEFAULT_PAPER_SLIPPAGE_BPS:g})"
-        ),
+        help=(f"slippage per side in basis points (default: {DEFAULT_PAPER_SLIPPAGE_BPS:g})"),
     )
     recommend.add_argument(
         "--json",
@@ -1626,10 +1765,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--slippage-bps",
         type=float,
         default=DEFAULT_PAPER_SLIPPAGE_BPS,
-        help=(
-            "slippage per side in basis points "
-            f"(default: {DEFAULT_PAPER_SLIPPAGE_BPS:g})"
-        ),
+        help=(f"slippage per side in basis points (default: {DEFAULT_PAPER_SLIPPAGE_BPS:g})"),
     )
     nightly.add_argument(
         "--no-save",
@@ -1686,12 +1822,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="decision time in IST, HH:MM (default: 21:00)",
     )
     analyze.add_argument("--min-train-rows", type=int, default=200)
-    analyze.add_argument(
-        "--gbm-iterations", type=int, default=DEFAULT_GBM_ITERATIONS
-    )
-    analyze.add_argument(
-        "--gbm-learning-rate", type=float, default=DEFAULT_GBM_LEARNING_RATE
-    )
+    analyze.add_argument("--gbm-iterations", type=int, default=DEFAULT_GBM_ITERATIONS)
+    analyze.add_argument("--gbm-learning-rate", type=float, default=DEFAULT_GBM_LEARNING_RATE)
     analyze.add_argument("--gbm-leaves", type=int, default=DEFAULT_GBM_LEAVES)
     analyze.add_argument("--capital", type=float, default=100000.0)
     analyze.add_argument(
@@ -1720,6 +1852,10 @@ def build_parser() -> argparse.ArgumentParser:
     paper_list = paper_sub.add_parser("list", help="list logged paper recommendations")
     paper_list.add_argument("--open", action="store_true", help="show open recommendations only")
     paper_sub.add_parser("evaluate", help="evaluate open recommendations against candles")
+    paper_sub.add_parser("report", help="show paper performance and calibration")
+
+    status = subparsers.add_parser("status", help="show data, nightly, and paper status")
+    _add_common_overrides(status)
 
     quality = subparsers.add_parser("quality", help="run candle data-quality checks")
     _add_common_overrides(quality)
@@ -1768,7 +1904,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     fallback.add_argument("--start", help="UTC ISO date/time")
     fallback.add_argument("--end", help="UTC ISO date/time (default: now)")
-    fallback.add_argument("--years", type=float, default=2.0, help="window size if --start is omitted")
+    fallback.add_argument(
+        "--years", type=float, default=2.0, help="window size if --start is omitted"
+    )
 
     context = subparsers.add_parser(
         "context",
@@ -1843,6 +1981,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_analyze(args)
     if args.command == "paper":
         return _cmd_paper(args)
+    if args.command == "status":
+        return _cmd_status(args)
     if args.command == "quality":
         return _cmd_quality(args)
     if args.command == "fallback":

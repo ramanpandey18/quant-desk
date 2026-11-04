@@ -325,6 +325,21 @@ class PaperRecommendation:
 
 
 @dataclass(frozen=True, slots=True)
+class DecisionLogEntry:
+    decision_ts: datetime
+    symbol: str
+    expected_return: float
+    probability_up: float
+    atr_pct: float | None
+    resolutions: tuple[str, ...]
+    tradeable: bool
+    side: str | None
+    resolution: str | None
+    reason: str
+    recorded_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class NightlyRun:
     run_id: str
     started_at: datetime

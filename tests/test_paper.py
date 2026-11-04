@@ -6,7 +6,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from quant_desk.models import Candle
-from quant_desk.paper import evaluate_paper_recommendation, summarize_paper
+from quant_desk.paper import (
+    build_paper_report,
+    evaluate_paper_recommendation,
+    summarize_paper,
+)
 from quant_desk.portfolio import Recommendation
 from quant_desk.storage import Storage
 
@@ -201,3 +205,38 @@ def test_paper_default_costs_are_stored() -> None:
     item = _paper()
     assert item.fee_bps == pytest.approx(5.0)
     assert item.slippage_bps == pytest.approx(3.0)
+
+
+def test_paper_report_includes_calibration_and_groups() -> None:
+    long = _paper()
+    short = _paper("short")
+    long_closed = replace(
+        long,
+        exit_ts=DECISION + timedelta(days=1),
+        exit_price=108.0,
+        exit_reason="target",
+        gross_return=0.08,
+        realized_return=0.07,
+        r_multiple=1.75,
+    )
+    short_closed = replace(
+        short,
+        probability_up=0.4,
+        exit_ts=DECISION + timedelta(days=1),
+        exit_price=92.0,
+        exit_reason="target",
+        gross_return=0.08,
+        realized_return=0.07,
+        r_multiple=1.75,
+    )
+    report = build_paper_report([long_closed, short_closed])
+    assert report.stats.closed == 2
+    assert report.stats.wins == 2
+    assert report.expectancy_r == pytest.approx(1.75)
+    assert report.max_drawdown_r == pytest.approx(0.0)
+    assert report.brier_score == pytest.approx(0.16)
+    assert report.by_symbol[0].key == "BTCUSD"
+    assert report.by_symbol[0].trades == 2
+    assert [bucket.lower for bucket in report.calibration] == [0.4, 0.6]
+    assert report.calibration[0].actual_up == pytest.approx(0.0)
+    assert report.calibration[1].actual_up == pytest.approx(1.0)

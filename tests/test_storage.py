@@ -188,7 +188,7 @@ def test_instruments_and_parquet_export(tmp_path: Path) -> None:
         )
         storage.upsert_candles([_candle(0), _candle(1)])
         paths = storage.export_parquet(tmp_path / "parquet")
-        assert len(paths) == 13
+        assert len(paths) == 14
         assert all(path.exists() for path in paths)
 
 
