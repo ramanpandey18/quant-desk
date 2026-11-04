@@ -1131,6 +1131,7 @@ class Storage:
             "context_series",
             "news_items",
             "ingest_runs",
+            "watchlist",
             "paper_recommendations",
         ):
             target = directory / f"{table}.parquet"

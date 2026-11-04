@@ -1,8 +1,9 @@
 PYTHON ?= python3
 VENV ?= .venv
+ASSET ?= BTC
 BIN := $(VENV)/bin
 
-.PHONY: setup lint test backfill derivatives features dataset evaluate diagnostics signals recommend recommend-save paper-list paper-evaluate fallback coverage quality context context-coverage export clean
+.PHONY: setup lint test backfill derivatives features dataset evaluate diagnostics signals recommend recommend-save analyze analyze-refresh analyze-add paper-list paper-evaluate fallback coverage quality context context-coverage export clean
 
 setup:
 	$(PYTHON) -m venv $(VENV)
@@ -41,6 +42,15 @@ recommend:
 
 recommend-save:
 	$(BIN)/quant-desk recommend --horizon 7 --save
+
+analyze:
+	$(BIN)/quant-desk analyze $(ASSET)
+
+analyze-refresh:
+	$(BIN)/quant-desk analyze $(ASSET) --refresh
+
+analyze-add:
+	$(BIN)/quant-desk analyze $(ASSET) --add
 
 paper-list:
 	$(BIN)/quant-desk paper list
