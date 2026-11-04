@@ -288,3 +288,42 @@ def test_nightly_logs_threshold_rejection(tmp_path, monkeypatch) -> None:
     assert entries[0].tradeable is False
     assert entries[0].side is None
     assert entries[0].reason == "threshold not met"
+
+
+def test_nightly_no_save_skips_decision_log(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(DeltaIngestor, "backfill", _success_ingest)
+    monkeypatch.setattr(DeltaIngestor, "backfill_derivatives", _success_ingest)
+    monkeypatch.setattr("quant_desk.nightly.FeatureBuilder.build", _success_features)
+    monkeypatch.setattr(Storage, "read_training_dataset", lambda self, **kwargs: ([], []))
+    monkeypatch.setattr(
+        Storage,
+        "latest_closes",
+        lambda self, *args: {("BTCUSD", "1d"): 100.0},
+    )
+    monkeypatch.setattr(
+        "quant_desk.nightly.build_signals",
+        lambda *args, **kwargs: [
+            Signal(
+                symbol="BTCUSD",
+                resolution="1d",
+                decision_ts=AS_OF,
+                horizon_days=7,
+                expected_return=0.05,
+                probability_up=0.7,
+                atr_pct=0.02,
+                train_rows=500,
+            )
+        ],
+    )
+    monkeypatch.setattr(
+        "quant_desk.nightly.check_nightly_readiness",
+        lambda *args, **kwargs: ReadinessCheck((), ()),
+    )
+
+    with Storage(tmp_path / "test.duckdb") as storage:
+        result = _run(storage, save=False)
+        entries = storage.read_decision_log()
+
+    assert result.status == "ok"
+    assert result.saved == 0
+    assert entries == []

@@ -270,7 +270,8 @@ def run_nightly(
                 closes,
                 risk,
             )
-            storage.save_decision_log(_decision_entries(aggregates, recommendations, risk=risk))
+            if save:
+                storage.save_decision_log(_decision_entries(aggregates, recommendations, risk=risk))
             if save and recommendations:
                 saved = storage.save_paper_recommendations(
                     recommendations,

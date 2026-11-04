@@ -177,11 +177,17 @@ recommendation is saved. Set `QUANT_DESK_NOTIFY=1` to send the result to Telegra
 window is controlled by `QUANT_DESK_REFRESH_DAYS`, and context ingestion can be skipped
 with `QUANT_DESK_INGEST_CONTEXT=0`. Every run is recorded in the `nightly_runs` ledger.
 
-For a fixed 21:00 IST decision, schedule it with cron. `21:00` IST is `15:30` UTC:
+For a fixed 21:00 local-time decision, install the per-user launchd job:
 
-```cron
-30 15 * * * cd /Users/raman-wazirx/Documents/python/fastapi/quant-desk && QUANT_DESK_NOTIFY=1 ./scripts/nightly.sh >> data/nightly.log 2>&1
+```bash
+./scripts/install_scheduler.sh
+launchctl print "gui/$(id -u)/com.quantdesk.nightly"
 ```
+
+On an IST machine this runs at 21:00 IST (15:30 UTC). Logs go to
+`data/nightly.log` and `data/nightly.err.log`. Telegram alerts are enabled by
+default; disable them with `QUANT_DESK_NOTIFY=0 ./scripts/install_scheduler.sh`.
+Remove the job with `./scripts/uninstall_scheduler.sh`.
 
 Export the DuckDB tables to Parquet:
 

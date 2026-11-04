@@ -3,7 +3,7 @@ VENV ?= .venv
 ASSET ?= BTC
 BIN := $(VENV)/bin
 
-.PHONY: setup lint test backfill derivatives features dataset evaluate diagnostics signals recommend recommend-save analyze analyze-refresh analyze-add paper-list paper-evaluate paper-report status nightly fallback coverage quality context context-coverage export clean
+.PHONY: setup lint test backfill derivatives features dataset evaluate diagnostics signals recommend recommend-save analyze analyze-refresh analyze-add paper-list paper-evaluate paper-report status nightly scheduler-install scheduler-uninstall fallback coverage quality context context-coverage export clean
 
 setup:
 	$(PYTHON) -m venv $(VENV)
@@ -66,6 +66,12 @@ status:
 
 nightly:
 	./scripts/nightly.sh
+
+scheduler-install:
+	./scripts/install_scheduler.sh
+
+scheduler-uninstall:
+	./scripts/uninstall_scheduler.sh
 
 fallback:
 	$(BIN)/quant-desk fallback --years 2
