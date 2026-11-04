@@ -27,6 +27,7 @@ from quant_desk.portfolio import (
     aggregate_signals,
     build_recommendations,
 )
+from quant_desk.readiness import check_nightly_readiness
 from quant_desk.signals import build_signals
 from quant_desk.storage import Storage
 
@@ -182,48 +183,64 @@ def run_nightly(
                 resolutions=universe.timeframes,
             )
         )
-        critical_warnings.extend(_feature_warnings(feature_results))
-        warnings.extend(_feature_warnings(feature_results))
+        feature_warnings = _feature_warnings(feature_results)
+        critical_warnings.extend(feature_warnings)
+        warnings.extend(feature_warnings)
 
         outcomes, paper_skipped = evaluate_open_recommendations(storage)
         paper_evaluated = len(outcomes)
 
-        columns, rows = storage.read_training_dataset(
-            symbols=universe.symbol_names,
-            resolutions=universe.timeframes,
-            horizons=[horizon_days],
-        )
-        closes = storage.latest_closes(universe.symbol_names, universe.timeframes)
-        signals = build_signals(
-            columns,
-            rows,
-            horizon_days=horizon_days,
-            decision_time_utc=decision_time_utc,
-            min_train_rows=min_train_rows,
-            gbm_iterations=gbm_iterations,
-            gbm_learning_rate=gbm_learning_rate,
-            gbm_leaves=gbm_leaves,
+        readiness = check_nightly_readiness(
+            storage,
+            universe,
             as_of=refresh_end,
         )
-        signal_count = len(signals)
-        if not signals:
-            warnings.append("no signals produced")
-        recommendations = build_recommendations(
-            aggregate_signals(signals),
-            closes,
-            risk,
-        )
-        if save and recommendations:
-            saved = storage.save_paper_recommendations(
-                recommendations,
-                horizon_days=horizon_days,
-                fee_bps=fee_bps,
-                slippage_bps=slippage_bps,
+        warnings.extend(f"readiness: {warning}" for warning in readiness.warnings)
+        warnings.extend(f"readiness: {error}" for error in readiness.errors)
+        critical_warnings.extend(readiness.errors)
+
+        if readiness.ready:
+            columns, rows = storage.read_training_dataset(
+                symbols=universe.symbol_names,
+                resolutions=universe.timeframes,
+                horizons=[horizon_days],
             )
+            closes = storage.latest_closes(universe.symbol_names, universe.timeframes)
+            signals = build_signals(
+                columns,
+                rows,
+                horizon_days=horizon_days,
+                decision_time_utc=decision_time_utc,
+                min_train_rows=min_train_rows,
+                gbm_iterations=gbm_iterations,
+                gbm_learning_rate=gbm_learning_rate,
+                gbm_leaves=gbm_leaves,
+                as_of=refresh_end,
+            )
+            signal_count = len(signals)
+            if not signals:
+                warnings.append("no signals produced")
+            recommendations = build_recommendations(
+                aggregate_signals(signals),
+                closes,
+                risk,
+            )
+            if save and recommendations:
+                saved = storage.save_paper_recommendations(
+                    recommendations,
+                    horizon_days=horizon_days,
+                    fee_bps=fee_bps,
+                    slippage_bps=slippage_bps,
+                )
         paper_stats = summarize_paper(storage.read_paper_recommendations())
 
         finished_at = utc_now()
-        status = "degraded" if critical_warnings else "ok"
+        if readiness.errors:
+            status = "blocked"
+        elif critical_warnings:
+            status = "degraded"
+        else:
+            status = "ok"
         storage.finish_nightly_run(
             run_id,
             finished_at=finished_at,

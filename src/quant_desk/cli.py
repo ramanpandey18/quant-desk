@@ -1066,7 +1066,7 @@ def _cmd_nightly(args: argparse.Namespace) -> int:
             format_nightly_summary(result),
         )
     _print_nightly(result)
-    if result.status in ("failed", "degraded") or notify_status:
+    if result.status in ("failed", "degraded", "blocked") or notify_status:
         return 1
     return 0
 

@@ -11,6 +11,7 @@ from quant_desk.ingestion.delta import DeltaIngestor
 from quant_desk.models import IngestResult
 from quant_desk.nightly import NightlyLockError, nightly_lock, run_nightly
 from quant_desk.portfolio import RiskConfig
+from quant_desk.readiness import ReadinessCheck
 from quant_desk.storage import Storage
 
 AS_OF = datetime(2026, 1, 2, 15, 30, tzinfo=UTC)
@@ -100,6 +101,10 @@ def test_nightly_records_successful_run(tmp_path, monkeypatch) -> None:
     )
     monkeypatch.setattr(Storage, "latest_closes", lambda self, *args: {})
     monkeypatch.setattr("quant_desk.nightly.build_signals", lambda *args, **kwargs: [])
+    monkeypatch.setattr(
+        "quant_desk.nightly.check_nightly_readiness",
+        lambda *args, **kwargs: ReadinessCheck((), ()),
+    )
 
     with Storage(tmp_path / "test.duckdb") as storage:
         result = _run(storage)
@@ -153,6 +158,10 @@ def test_nightly_result_is_recorded_before_failure(tmp_path, monkeypatch) -> Non
         "quant_desk.nightly.build_signals",
         lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("model failed")),
     )
+    monkeypatch.setattr(
+        "quant_desk.nightly.check_nightly_readiness",
+        lambda *args, **kwargs: ReadinessCheck((), ()),
+    )
 
     with Storage(tmp_path / "test.duckdb") as storage:
         result = _run(storage)
@@ -166,3 +175,30 @@ def test_nightly_result_is_recorded_before_failure(tmp_path, monkeypatch) -> Non
 
 def test_nightly_result_supports_frozen_time() -> None:
     assert AS_OF - timedelta(days=30) == datetime(2025, 12, 3, 15, 30, tzinfo=UTC)
+
+
+def test_nightly_blocks_before_signals_on_readiness_errors(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(DeltaIngestor, "backfill", _success_ingest)
+    monkeypatch.setattr(DeltaIngestor, "backfill_derivatives", _success_ingest)
+    monkeypatch.setattr(
+        "quant_desk.nightly.FeatureBuilder.build",
+        _success_features,
+    )
+    monkeypatch.setattr(
+        "quant_desk.nightly.check_nightly_readiness",
+        lambda *args, **kwargs: ReadinessCheck(("stale candles for BTCUSD 1d",), ()),
+    )
+    monkeypatch.setattr(
+        "quant_desk.nightly.build_signals",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("should not run")),
+    )
+
+    with Storage(tmp_path / "test.duckdb") as storage:
+        result = _run(storage)
+        runs = storage.read_nightly_runs()
+
+    assert result.status == "blocked"
+    assert result.signals == 0
+    assert result.recommendations == ()
+    assert "readiness: stale candles for BTCUSD 1d" in result.warnings
+    assert runs[0].status == "blocked"
