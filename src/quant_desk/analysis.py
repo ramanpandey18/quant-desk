@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from typing import Any
@@ -214,6 +215,7 @@ def analyze_asset(
     gbm_iterations: int = DEFAULT_GBM_ITERATIONS,
     gbm_learning_rate: float = DEFAULT_GBM_LEARNING_RATE,
     gbm_leaves: int = DEFAULT_GBM_LEAVES,
+    extra_warnings: Sequence[str] = (),
 ) -> AssetAnalysis:
     asset = normalize_asset(query)
     config = _match_symbol(universe, asset)
@@ -244,7 +246,7 @@ def analyze_asset(
                 "status": "unavailable",
                 "notes": "No per-asset fundamentals source is configured.",
             },
-            warnings=["symbol is not in the universe or watchlist"],
+            warnings=[*extra_warnings, "symbol is not in the universe or watchlist"],
             reasons=["not found"],
         )
 
@@ -255,7 +257,7 @@ def analyze_asset(
     train_symbols = list(dict.fromkeys([*universe.symbol_names, symbol]))
     risk = risk or RiskConfig()
     generated_at = utc_now()
-    warnings: list[str] = []
+    warnings: list[str] = list(extra_warnings)
     if config is None:
         warnings.append("research only: not part of the tradeable universe")
     if not tradeable:

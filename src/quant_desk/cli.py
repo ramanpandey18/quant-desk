@@ -11,7 +11,11 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from quant_desk.analysis import AssetAnalysis, analysis_payload, analyze_asset
+from quant_desk.analysis import (
+    AssetAnalysis,
+    analysis_payload,
+    analyze_asset,
+)
 from quant_desk.config import Settings, load_fallback_config, load_universe
 from quant_desk.constants import SUPPORTED_RESOLUTIONS
 from quant_desk.context.client import ContextClient
@@ -34,6 +38,7 @@ from quant_desk.modeling import (
 )
 from quant_desk.models import IngestResult, PaperRecommendation, utc_now
 from quant_desk.notifications import format_recommendations, send_telegram
+from quant_desk.onboarding import OnboardResult, onboard_asset
 from quant_desk.paper import evaluate_open_recommendations, summarize_paper
 from quant_desk.portfolio import (
     Recommendation,
@@ -742,9 +747,76 @@ def _risk_config_from_args(args: argparse.Namespace) -> RiskConfig:
     )
 
 
+def _onboard_payload(result: OnboardResult) -> dict[str, object]:
+    return {
+        "status": result.status,
+        "asset": result.asset,
+        "candidate": (
+            {
+                "symbol": result.candidate.symbol,
+                "asset": result.candidate.asset,
+                "description": result.candidate.description,
+                "launch_time": result.candidate.launch_time,
+            }
+            if result.candidate is not None
+            else None
+        ),
+        "candidates": [
+            {
+                "symbol": candidate.symbol,
+                "asset": candidate.asset,
+                "description": candidate.description,
+                "launch_time": candidate.launch_time,
+            }
+            for candidate in result.candidates
+        ],
+        "warnings": result.warnings,
+    }
+
+
 def _cmd_analyze(args: argparse.Namespace) -> int:
     settings = _settings_from_args(args)
     universe = load_universe(Path(args.config))
+    extra_warnings: list[str] = []
+    if args.add:
+        with DeltaClient(
+            settings.delta_base_url,
+            timeout_seconds=settings.delta_timeout_seconds,
+            max_retries=settings.delta_max_retries,
+            pause_seconds=settings.delta_request_pause_seconds,
+            user_agent=settings.user_agent,
+        ) as client, Storage(settings.duckdb_path) as storage:
+            onboarding = onboard_asset(
+                client,
+                storage,
+                universe,
+                settings,
+                args.asset,
+                years=args.years,
+            )
+        if onboarding.status in ("not_listed", "ambiguous"):
+            if args.json:
+                print(json.dumps(_onboard_payload(onboarding), sort_keys=True))
+            else:
+                for warning in onboarding.warnings:
+                    print(warning)
+                for candidate in onboarding.candidates:
+                    print(f"  candidate: {candidate.symbol} ({candidate.asset})")
+            return 1
+        extra_warnings = list(onboarding.warnings)
+        if not args.json and onboarding.status.startswith("added"):
+            assert onboarding.candidate is not None
+            print(
+                f"watchlist: added {onboarding.candidate.symbol} "
+                f"({onboarding.watchlist.status if onboarding.watchlist else 'research'})"
+            )
+        elif args.json and onboarding.status.startswith("added"):
+            assert onboarding.candidate is not None
+            print(
+                f"watchlist: added {onboarding.candidate.symbol}",
+                file=sys.stderr,
+            )
+
     with Storage(settings.duckdb_path, read_only=True) as storage:
         analysis = analyze_asset(
             storage,
@@ -757,11 +829,14 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
             gbm_iterations=args.gbm_iterations,
             gbm_learning_rate=args.gbm_learning_rate,
             gbm_leaves=args.gbm_leaves,
+            extra_warnings=extra_warnings,
         )
     if args.json:
         print(json.dumps(analysis_payload(analysis), sort_keys=True))
     else:
         _print_analysis(analysis)
+        if analysis.status == "not_found" and not args.add:
+            print(f"\nhint: run `quant-desk analyze {args.asset} --add` to onboard it")
     return 1 if analysis.status == "not_found" else 0
 
 
@@ -1345,6 +1420,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_overrides(analyze)
     analyze.add_argument("asset", help="asset or symbol, e.g. BTC, BTCUSD, ETH")
+    analyze.add_argument(
+        "--add",
+        action="store_true",
+        help="onboard a missing Delta perpetual into the research watchlist",
+    )
+    analyze.add_argument(
+        "--years",
+        type=float,
+        default=3.0,
+        help="history window for --add ingestion (default: 3)",
+    )
     analyze.add_argument("--horizon", type=int, default=7, help="forward-return horizon in days")
     analyze.add_argument(
         "--decision-time",

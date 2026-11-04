@@ -126,6 +126,8 @@ def test_analyze_parser_defaults() -> None:
     assert args.decision_time.isoformat() == "15:30:00"
     assert args.min_train_rows == 200
     assert args.json is False
+    assert args.add is False
+    assert args.years == 3.0
 
 
 def test_paper_parser_defaults() -> None:
