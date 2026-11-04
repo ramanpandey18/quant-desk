@@ -24,6 +24,7 @@ from quant_desk.models import (
     PaperRecommendation,
     QualityIssue,
     TickerSnapshot,
+    WatchlistEntry,
     utc_now,
 )
 from quant_desk.portfolio import Recommendation
@@ -192,6 +193,15 @@ CREATE TABLE IF NOT EXISTS quality_issues (
     details VARCHAR NOT NULL,
     ts TIMESTAMP,
     detected_at TIMESTAMP NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS watchlist (
+    symbol VARCHAR PRIMARY KEY,
+    asset VARCHAR NOT NULL,
+    status VARCHAR NOT NULL,
+    source VARCHAR NOT NULL,
+    notes VARCHAR,
+    added_at TIMESTAMP NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS paper_recommendations (
@@ -781,6 +791,60 @@ class Storage:
             [venue],
         ).fetchall()
         return {(row[0], row[1]): float(row[2]) for row in rows}
+
+    def add_watchlist_symbol(
+        self,
+        symbol: str,
+        asset: str,
+        *,
+        status: str = "research",
+        source: str = VENUE,
+        notes: str | None = None,
+        added_at: datetime | None = None,
+    ) -> WatchlistEntry:
+        symbol = symbol.upper()
+        asset = asset.upper()
+        if not symbol or not asset:
+            raise ValueError("watchlist symbol and asset are required")
+        if status not in ("research", "tradeable"):
+            raise ValueError(f"unsupported watchlist status: {status}")
+        added = added_at or utc_now()
+        self._con.execute(
+            """
+            INSERT INTO watchlist (symbol, asset, status, source, notes, added_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT (symbol) DO UPDATE SET
+                asset = excluded.asset,
+                status = excluded.status,
+                source = excluded.source,
+                notes = excluded.notes
+            """,
+            [symbol, asset, status, source, notes, added],
+        )
+        return self.read_watchlist(symbol)[0]
+
+    def read_watchlist(self, symbol: str | None = None) -> list[WatchlistEntry]:
+        query = """
+            SELECT symbol, asset, status, source, notes, added_at
+            FROM watchlist
+        """
+        params: list[object] = []
+        if symbol is not None:
+            query += " WHERE symbol = ?"
+            params.append(symbol.upper())
+        query += " ORDER BY symbol"
+        rows = self._con.execute(query, params).fetchall()
+        return [
+            WatchlistEntry(
+                symbol=row[0],
+                asset=row[1],
+                status=row[2],
+                source=row[3],
+                notes=row[4],
+                added_at=_as_utc(row[5]),
+            )
+            for row in rows
+        ]
 
     def save_paper_recommendations(
         self,

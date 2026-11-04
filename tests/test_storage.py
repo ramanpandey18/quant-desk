@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from quant_desk.models import Candle, FundingRate, Instrument, OpenInterest
 from quant_desk.storage import Storage
 
@@ -105,6 +107,36 @@ def test_latest_closes(tmp_path: Path) -> None:
         storage.upsert_candles([_candle(0, close=100.0), _candle(1, close=120.0)])
         closes = storage.latest_closes(["BTCUSD"], ["1d"])
         assert closes[("BTCUSD", "1d")] == 120.0
+
+
+def test_watchlist_roundtrip_preserves_added_at(tmp_path: Path) -> None:
+    added = datetime(2026, 1, 1, tzinfo=UTC)
+    with Storage(tmp_path / "test.duckdb") as storage:
+        entry = storage.add_watchlist_symbol("PEPEUSD", "PEPE", added_at=added)
+        assert entry.symbol == "PEPEUSD"
+        assert entry.status == "research"
+        assert entry.added_at == added
+
+        updated = storage.add_watchlist_symbol(
+            "pepeusd",
+            "pepe",
+            notes="research only",
+            added_at=datetime(2026, 2, 1, tzinfo=UTC),
+        )
+        assert updated.added_at == added
+        assert updated.notes == "research only"
+
+        entries = storage.read_watchlist("PEPEUSD")
+        assert len(entries) == 1
+        assert entries[0].notes == "research only"
+
+
+def test_watchlist_rejects_unknown_status(tmp_path: Path) -> None:
+    with (
+        Storage(tmp_path / "test.duckdb") as storage,
+        pytest.raises(ValueError, match="unsupported watchlist status"),
+    ):
+        storage.add_watchlist_symbol("PEPEUSD", "PEPE", status="live")
 
 
 def test_read_only_storage_opens_existing_database(tmp_path: Path) -> None:

@@ -283,6 +283,16 @@ class NewsItem:
 
 
 @dataclass(frozen=True, slots=True)
+class WatchlistEntry:
+    symbol: str
+    asset: str
+    status: str
+    source: str
+    notes: str | None
+    added_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class PaperRecommendation:
     decision_ts: datetime
     symbol: str
