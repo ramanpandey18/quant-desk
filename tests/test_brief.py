@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from quant_desk.brief import (
+    MarketBrief,
+    NearMiss,
     _market_tone,
     _news_tags,
     _trade_thesis,
@@ -146,13 +148,53 @@ def test_build_and_format_market_brief(tmp_path, monkeypatch) -> None:
     assert len(brief.trends) == 1
     assert brief.trends[0].cross == "golden"
     text = format_market_brief(brief)
-    assert "ACTIONABLE" in text
-    assert "TREND (1d SMA50/200)" in text
+    assert "PROJECT DECISION: TRADE" in text
+    assert "REASON: 1 actionable candidate(s)" in text
+    assert "COINS:" in text
+    assert "BTCUSD: TRADE" in text
     assert "SMA50" in text
     assert "SMA200" in text
-    assert "BTCUSD LONG 1d" in text
-    assert "NEAR MISSES" in text
     assert "No orders were placed" in text
+
+
+def test_format_market_brief_project_decision_no_trade() -> None:
+    brief = MarketBrief(
+        generated_at=DECISION,
+        decision_ts=DECISION,
+        last_run=None,
+        readiness=ReadinessCheck((), ()),
+        long_count=0,
+        short_count=0,
+        neutral_count=1,
+        average_expected=-0.01,
+        tone="risk-off",
+        tone_details=("VIX 21 (elevated)",),
+        actionable=(),
+        near_misses=(
+            NearMiss(decision=_decision(), reason="short probability below threshold"),
+        ),
+        trends=(
+            MovingAverageSnapshot(
+                symbol="BTCUSD",
+                resolution="1d",
+                as_of=DECISION,
+                bar_ts=DECISION - timedelta(days=1),
+                price=80.0,
+                sma_50=85.0,
+                sma_200=90.0,
+                price_vs_sma_50=80.0 / 85.0 - 1.0,
+                price_vs_sma_200=80.0 / 90.0 - 1.0,
+                sma_trend_50_200=85.0 / 90.0 - 1.0,
+            ),
+        ),
+        news=(),
+        warnings=(),
+    )
+    text = format_market_brief(brief)
+    assert "PROJECT DECISION: NO TRADE" in text
+    assert "REASON: No clean trades. The closest rejected signals are listed below." in text
+    assert "COINS:" in text
+    assert "BTCUSD: NO TRADE" in text
 
 
 def test_trade_thesis_flags_sma_conflict() -> None:

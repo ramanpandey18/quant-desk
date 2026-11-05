@@ -191,10 +191,9 @@ quant-desk brief
 make brief
 ```
 
-The brief reads the latest decision snapshot without refetching data. It shows market
-tone and breadth, a 1d SMA50/200 trend table, actionable trades with
-entry/stop/target/size and a data-backed thesis, the closest rejected near-misses with
-blocking reasons, and recent crypto/finance headlines. It is terminal-only and never
+The brief reads the latest decision snapshot without refetching data. It prints the
+project decision (TRADE / NO TRADE) with a reason, then a per-coin list with the trade
+flag, the blocking reason, and the SMA50/SMA200 context. It is terminal-only and never
 places orders. A morning run does not add paper positions, so its brief marks those
 ideas as previews.
 
@@ -267,7 +266,7 @@ quant-desk --config configs/universe.yaml export
 | `quant-desk recommend` | Build risk-sized recommendations from latest signals; `--json` emits machine-readable output, `--notify` sends Telegram, `--save` logs to the paper journal. |
 | `quant-desk analyze` | Analyze any coin with technicals, derivatives, macro, sentiment, signals, and a risk-sized recommendation; `--add` onboards a new research-only coin, `--refresh` fetches recent data, `--json` emits machine-readable output. |
 | `quant-desk nightly` | Run refresh, features, paper evaluation, readiness checks, decision logging, and recommendation staging in one command. |
-| `quant-desk brief` | Show the latest actionable trades, near-misses, reasons, market tone, and crypto/finance headlines. |
+| `quant-desk brief` | Show the project decision, per-coin trade flags with reasons, and SMA50/SMA200 context. |
 | `quant-desk paper list` | List paper recommendations and summary statistics. |
 | `quant-desk paper evaluate` | Resolve open paper trades against candle stops, targets, or horizon. |
 | `quant-desk paper report` | Show per-symbol/resolution performance, R expectancy, drawdown, and calibration; use `--scope taken` for manual selections. |

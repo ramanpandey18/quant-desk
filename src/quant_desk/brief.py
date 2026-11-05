@@ -575,63 +575,56 @@ def format_market_brief(
     )
     if brief.tone_details:
         lines.append("Macro: " + " | ".join(brief.tone_details))
-    if brief.trends:
-        lines.append("")
-        lines.append("TREND (1d SMA50/200)")
-        for trend in brief.trends:
-            cross = f" ({trend.cross})" if trend.cross else ""
-            lines.append(
-                f"  {trend.symbol:10} close {_price(trend.price)} "
-                f"({trend.bar_ts:%Y-%m-%d}) | "
-                f"SMA50 {_price(trend.sma_50)} ({_pct(trend.price_vs_sma_50)}) | "
-                f"SMA200 {_price(trend.sma_200)} ({_pct(trend.price_vs_sma_200)}) | "
-                f"SMA50/SMA200 {_pct(trend.sma_trend_50_200)}{cross}"
-            )
-    lines.append(f"Verdict: {brief.verdict}")
+
+    if brief.actionable:
+        project_decision = "TRADE"
+        project_reason = (
+            f"{len(brief.actionable)} actionable candidate(s); "
+            "manual review required before any paper entry."
+        )
+    elif brief.near_misses:
+        project_decision = "NO TRADE"
+        project_reason = brief.verdict
+    else:
+        project_decision = "NO TRADE"
+        project_reason = "Thresholds were not met across the universe."
+
     lines.append("")
-    lines.append("ACTIONABLE")
-    if not brief.actionable:
-        lines.append("  No actionable trades.")
-    for index, trade in enumerate(brief.actionable, start=1):
-        item = trade.recommendation
-        lines.append(
-            f"  {index}. {item.symbol} {item.side.upper()} {item.resolution} | "
-            f"entry {item.entry:.2f} | stop {item.stop:.2f} | target {item.target:.2f}"
-        )
-        lines.append(
-            f"     Size {item.notional:.2f} ({item.weight:.2%} capital) | "
-            f"stop {item.stop_pct:.2%} | target {item.target_pct:.2%} | "
-            f"expected {item.expected_return:+.2%} | P(up) {item.probability_up:.1%}"
-        )
-        if trade.preview:
-            lines.append(
-                "     Preview only: this run did not save a paper recommendation."
-            )
-        for point in trade.support:
-            lines.append(f"     - {point}")
-        if trade.cautions:
-            lines.append("     Cautions:")
-            for point in trade.cautions:
-                lines.append(f"     - {point}")
+    lines.append(f"PROJECT DECISION: {project_decision}")
+    lines.append(f"REASON: {project_reason}")
+
     lines.append("")
-    lines.append("NEAR MISSES")
-    if not brief.near_misses:
-        lines.append("  None.")
-    for trade in brief.near_misses:
-        item = trade.decision
+    lines.append("COINS:")
+    trade_decisions: dict[str, DecisionLogEntry] = {
+        trade.decision.symbol: trade.decision for trade in brief.actionable
+    }
+    near_miss_decisions: dict[str, NearMiss] = {
+        miss.decision.symbol: miss for miss in brief.near_misses
+    }
+    for trend in brief.trends:
+        decision = trade_decisions.get(trend.symbol)
+        miss = near_miss_decisions.get(trend.symbol)
+        source: DecisionLogEntry | None = None
+        if decision is not None:
+            flag = "TRADE"
+            reason = decision.reason
+            source = decision
+        elif miss is not None:
+            flag = "NO TRADE"
+            reason = miss.reason
+            source = miss.decision
+        else:
+            flag = "NO TRADE"
+            reason = "threshold not met"
+        expected = f"{source.expected_return:+.2%}" if source is not None else "n/a"
+        probability = f"{source.probability_up:.1%}" if source is not None else "n/a"
         lines.append(
-            f"  {item.symbol}: expected {item.expected_return:+.2%} | "
-            f"P(up) {item.probability_up:.1%} — {trade.reason}"
+            f"  {trend.symbol}: {flag} — {reason} | "
+            f"SMA50 {_price(trend.sma_50)} ({_pct(trend.price_vs_sma_50)}) / "
+            f"SMA200 {_price(trend.sma_200)} ({_pct(trend.price_vs_sma_200)}) | "
+            f"exp {expected} | P(up) {probability}"
         )
-    if brief.news:
-        lines.append("")
-        lines.append("CRYPTO / FINANCE NEWS (context only, not model inputs)")
-        for tagged in brief.news:
-            source = tagged.item.source
-            title = tagged.item.title
-            if tagged.tags:
-                title = f"{title} [{' '.join(tagged.tags)}]"
-            lines.append(f"  - [{source}] {title}")
+
     if brief.warnings:
         lines.append("")
         lines.append("WARNINGS")
