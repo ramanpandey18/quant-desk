@@ -5,7 +5,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from fcntl import LOCK_EX, LOCK_NB, LOCK_UN, flock
 from pathlib import Path
 
@@ -152,6 +152,7 @@ def run_nightly(
     gbm_leaves: int,
     risk: RiskConfig,
     save: bool = True,
+    save_paper: bool = True,
     ingest_context: bool = True,
     context_config_path: Path | None = None,
     fee_bps: float,
@@ -250,16 +251,24 @@ def run_nightly(
                 horizons=[horizon_days],
             )
             closes = storage.latest_closes(universe.symbol_names, universe.timeframes)
+            signal_time = decision_time_utc
+            signal_as_of = refresh_end
+            if decision_time_utc is not None:
+                scheduled = datetime.combine(refresh_end.date(), decision_time_utc, tzinfo=UTC)
+                if scheduled <= refresh_end:
+                    signal_as_of = scheduled
+                else:
+                    signal_time = time(refresh_end.hour, refresh_end.minute, refresh_end.second)
             signals = build_signals(
                 columns,
                 rows,
                 horizon_days=horizon_days,
-                decision_time_utc=decision_time_utc,
+                decision_time_utc=signal_time,
                 min_train_rows=min_train_rows,
                 gbm_iterations=gbm_iterations,
                 gbm_learning_rate=gbm_learning_rate,
                 gbm_leaves=gbm_leaves,
-                as_of=refresh_end,
+                as_of=signal_as_of,
             )
             signal_count = len(signals)
             if not signals:
@@ -272,7 +281,7 @@ def run_nightly(
             )
             if save:
                 storage.save_decision_log(_decision_entries(aggregates, recommendations, risk=risk))
-            if save and recommendations:
+            if save and save_paper and recommendations:
                 saved = storage.save_paper_recommendations(
                     recommendations,
                     horizon_days=horizon_days,

@@ -16,7 +16,12 @@ from quant_desk.analysis import (
 from quant_desk.config import UniverseConfig
 from quant_desk.constants import RESOLUTION_SECONDS
 from quant_desk.models import DecisionLogEntry, NewsItem, NightlyRun, utc_now
-from quant_desk.portfolio import Recommendation, RiskConfig
+from quant_desk.portfolio import (
+    AggregateSignal,
+    Recommendation,
+    RiskConfig,
+    build_recommendations,
+)
 from quant_desk.readiness import ReadinessCheck, check_nightly_readiness
 from quant_desk.storage import Storage
 
@@ -55,6 +60,7 @@ class BriefTrade:
     decision: DecisionLogEntry
     support: tuple[str, ...]
     cautions: tuple[str, ...]
+    preview: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,6 +356,30 @@ def build_market_brief(
         item for item in storage.read_paper_recommendations() if item.decision_ts == decision_ts
     ]
     recommendations_by_symbol = {item.symbol: item for item in recommendations}
+    missing = [
+        decision
+        for decision in latest
+        if decision.tradeable and decision.symbol not in recommendations_by_symbol
+    ]
+    preview_by_symbol: dict[str, Recommendation] = {}
+    if missing:
+        closes = storage.latest_closes(universe.symbol_names, universe.timeframes)
+        previews = build_recommendations(
+            [
+                AggregateSignal(
+                    symbol=decision.symbol,
+                    expected_return=decision.expected_return,
+                    probability_up=decision.probability_up,
+                    atr_pct=decision.atr_pct,
+                    decision_ts=decision.decision_ts,
+                    resolutions=tuple(decision.resolutions),
+                )
+                for decision in missing
+            ],
+            closes,
+            risk,
+        )
+        preview_by_symbol = {item.symbol: item for item in previews}
     columns, rows = storage.read_training_dataset(
         symbols=universe.symbol_names,
         resolutions=universe.timeframes,
@@ -367,6 +397,10 @@ def build_market_brief(
         if not decision.tradeable:
             continue
         recommendation = recommendations_by_symbol.get(decision.symbol)
+        preview = False
+        if recommendation is None:
+            recommendation = preview_by_symbol.get(decision.symbol)
+            preview = recommendation is not None
         if recommendation is None:
             warnings.append(
                 f"{decision.symbol} was tradeable but has no saved paper recommendation"
@@ -385,6 +419,7 @@ def build_market_brief(
                 decision=decision,
                 support=support,
                 cautions=cautions,
+                preview=preview,
             )
         )
     near_misses = tuple(
@@ -491,6 +526,10 @@ def format_market_brief(
             f"stop {item.stop_pct:.2%} | target {item.target_pct:.2%} | "
             f"expected {item.expected_return:+.2%} | P(up) {item.probability_up:.1%}"
         )
+        if trade.preview:
+            lines.append(
+                "     Preview only: this run did not save a paper recommendation."
+            )
         for point in trade.support:
             lines.append(f"     - {point}")
         if trade.cautions:

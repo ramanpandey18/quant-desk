@@ -179,10 +179,11 @@ It refreshes the last 30 days of candles, funding, and OI; refreshes context; re
 features; evaluates open paper trades; checks data readiness; then logs decisions and
 saves recommendations. A stale or invalid dataset blocks the run before any new
 recommendation is saved. Set `QUANT_DESK_NOTIFY=1` to send the result to Telegram. The
-window is controlled by `QUANT_DESK_REFRESH_DAYS`, and context ingestion can be skipped
-with `QUANT_DESK_INGEST_CONTEXT=0`. Every run is recorded in the `nightly_runs` ledger.
+window is controlled by `QUANT_DESK_REFRESH_DAYS`, context ingestion can be skipped
+with `QUANT_DESK_INGEST_CONTEXT=0`, and `QUANT_DESK_PAPER=0` logs decisions without
+adding paper journal entries. Every run is recorded in the `nightly_runs` ledger.
 
-After the 21:00 run, print the manual decision brief:
+After each scheduled run, print the manual decision brief:
 
 ```bash
 quant-desk brief
@@ -193,21 +194,35 @@ make brief
 The brief reads the latest decision snapshot without refetching data. It shows market
 tone and breadth, actionable trades with entry/stop/target/size and a data-backed
 thesis, the closest rejected near-misses with blocking reasons, and recent crypto/finance
-headlines. It is terminal-only and never places orders.
+headlines. It is terminal-only and never places orders. A morning run does not add paper
+positions, so its brief marks those ideas as previews.
 
-For a fixed 21:00 local-time decision, install the per-user launchd job:
+Install the two per-user launchd jobs:
 
 ```bash
 ./scripts/install_scheduler.sh
-launchctl print "gui/$(id -u)/com.quantdesk.nightly"
+launchctl print "gui/$(id -u)/com.quantdesk.morning"
+launchctl print "gui/$(id -u)/com.quantdesk.evening"
 ```
 
-On an IST machine this runs at 21:00 IST (15:30 UTC). Logs go to
-`data/nightly.log` and `data/nightly.err.log`. Telegram alerts are enabled
-automatically when `.env` contains both `QUANT_DESK_TELEGRAM_BOT_TOKEN` and
-`QUANT_DESK_TELEGRAM_CHAT_ID`; override with
+On an IST machine the schedule is:
+
+- `09:00` daily (`com.quantdesk.morning`): after the daily close, decision time `09:00`,
+  decision log only; no paper entries.
+- US cash open (`com.quantdesk.evening`): two local triggers at `19:00` and `20:00` guarded
+  against New York time so it runs at `09:30 ET` all year on weekdays, decision time set to
+  the actual run time, paper entries saved.
+
+Logs go to `data/morning.log`, `data/evening.log`, and the matching `.err.log` files.
+Telegram alerts are enabled automatically when `.env` contains both
+`QUANT_DESK_TELEGRAM_BOT_TOKEN` and `QUANT_DESK_TELEGRAM_CHAT_ID`; override with
 `QUANT_DESK_NOTIFY=0 ./scripts/install_scheduler.sh` (or `1` to force).
-Remove the job with `./scripts/uninstall_scheduler.sh`.
+Remove both jobs with `./scripts/uninstall_scheduler.sh`.
+
+The scheduled jobs use `scripts/nightly.sh`, which honours `QUANT_DESK_DECISION_TIME`
+(`HH:MM` IST or `auto`), `QUANT_DESK_PAPER` (`0`/`1`), `QUANT_DESK_INGEST_CONTEXT`, and
+`QUANT_DESK_REFRESH_DAYS`. Keep the repository outside `~/Documents`, `~/Desktop`, and
+`~/Downloads`; macOS privacy protection blocks launchd from reading those folders.
 
 Export the DuckDB tables to Parquet:
 
@@ -432,5 +447,5 @@ quant-desk --data-dir /tmp/quant-desk-smoke coverage
 5. **Phase 3 — models:** time-based walk-forward baseline evaluation *(in progress)*, calibrated probabilities, then tree models.
 6. **Phase 4 — recommendations:** portfolio construction, risk limits, and Telegram delivery. *(done)*
 7. **Phase 4B — on-demand analysis:** single-asset analysis, research watchlist onboarding, and data refresh. *(done)*
-8. **Phase 5 — paper trading:** nightly 21:00 IST decisions, fill journal, evaluation. *(pipeline done; collecting outcomes)*
+8. **Phase 5 — paper trading:** morning daily-close and evening US-open decisions, fill journal, evaluation. *(pipeline done; collecting outcomes)*
 9. **Phase 6 — canary:** manual live execution with 5–10% of capital and hard kill switches.

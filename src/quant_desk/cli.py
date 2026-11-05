@@ -1285,6 +1285,7 @@ def _cmd_nightly(args: argparse.Namespace) -> int:
                 gbm_leaves=args.gbm_leaves,
                 risk=risk,
                 save=args.save,
+                save_paper=args.save_paper,
                 ingest_context=args.ingest_context,
                 context_config_path=(
                     Path(args.context_config) if getattr(args, "context_config", None) else None
@@ -1901,7 +1902,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-save",
         action="store_false",
         dest="save",
-        help="do not write recommendations to the paper journal",
+        help="do not write the decision log or paper recommendations",
+    )
+    nightly.add_argument(
+        "--no-paper",
+        action="store_false",
+        dest="save_paper",
+        help="write the decision log but skip the paper journal",
     )
     nightly.add_argument(
         "--no-context",
@@ -1914,7 +1921,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="send the nightly summary to Telegram",
     )
-    nightly.set_defaults(save=True, ingest_context=True)
+    nightly.set_defaults(save=True, save_paper=True, ingest_context=True)
 
     analyze = subparsers.add_parser(
         "analyze",
