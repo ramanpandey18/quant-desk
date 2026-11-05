@@ -18,7 +18,7 @@ from quant_desk.analysis import (
     normalize_asset,
 )
 from quant_desk.brief import build_market_brief, format_market_brief
-from quant_desk.config import Settings, load_fallback_config, load_universe
+from quant_desk.config import Settings, UniverseConfig, load_fallback_config, load_universe
 from quant_desk.constants import (
     DEFAULT_PAPER_FEE_BPS,
     DEFAULT_PAPER_SLIPPAGE_BPS,
@@ -29,7 +29,9 @@ from quant_desk.context.config import load_context_config
 from quant_desk.context.ingest import ContextIngestor
 from quant_desk.diagnostics import FeatureDiagnostic, feature_diagnostics
 from quant_desk.features import DEFAULT_HORIZONS, FeatureBuilder, FeatureBuildResult
-from quant_desk.http import DeltaClient
+from quant_desk.http import BinanceClient, CoinbaseClient, DeltaClient
+from quant_desk.ingestion.binance import BinanceIngestor
+from quant_desk.ingestion.coinbase import CoinbaseIngestor
 from quant_desk.ingestion.delta import DeltaIngestor
 from quant_desk.ingestion.yahoo import YahooIngestor
 from quant_desk.logging import configure_logging
@@ -231,32 +233,80 @@ def _cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _venue_for_symbols(universe: UniverseConfig, symbols: Sequence[str] | None) -> str:
+    selected: dict[str, str] = {}
+    for item in universe.symbols:
+        if item.enabled:
+            selected[item.symbol] = item.venue
+    names: set[str] = set(selected) if symbols is None else {name for name in symbols if name in selected}
+    if not names:
+        return universe.venue
+    venues = {selected[name] for name in names}
+    if len(venues) > 1:
+        raise ValueError(f"symbols span multiple venues: {sorted(venues)}")
+    return next(iter(venues))
+
+
+def _client_for(settings: Settings, venue: str) -> DeltaClient | BinanceClient | CoinbaseClient:
+    if venue == "binance":
+        return BinanceClient(
+            "https://fapi.binance.com",
+            timeout_seconds=settings.delta_timeout_seconds,
+            max_retries=settings.delta_max_retries,
+            pause_seconds=settings.delta_request_pause_seconds,
+            user_agent=settings.user_agent,
+        )
+    if venue == "coinbase":
+        return CoinbaseClient(
+            "https://api.exchange.coinbase.com",
+            timeout_seconds=settings.delta_timeout_seconds,
+            max_retries=settings.delta_max_retries,
+            pause_seconds=settings.delta_request_pause_seconds,
+            user_agent=settings.user_agent,
+        )
+    return DeltaClient(
+        settings.delta_base_url,
+        timeout_seconds=settings.delta_timeout_seconds,
+        max_retries=settings.delta_max_retries,
+        pause_seconds=settings.delta_request_pause_seconds,
+        user_agent=settings.user_agent,
+    )
+
+
+def _ingestor_for(
+    client: DeltaClient | BinanceClient | CoinbaseClient,
+    storage: Storage,
+    universe: UniverseConfig,
+    settings: Settings,
+    symbols: Sequence[str] | None,
+) -> DeltaIngestor | BinanceIngestor | CoinbaseIngestor:
+    venue = _venue_for_symbols(universe, symbols)
+    if venue == "binance":
+        return BinanceIngestor(client, storage, universe, settings)
+    if venue == "coinbase":
+        return CoinbaseIngestor(client, storage, universe, settings)
+    return DeltaIngestor(client, storage, universe, settings)
+
+
 def _cmd_ingest(args: argparse.Namespace) -> int:
     settings = _settings_from_args(args)
     universe = load_universe(args.config)
 
     if args.dataset == "candles":
         start_dt, end_dt = resolve_window(start=args.start, end=args.end, years=args.years)
-        with (
-            DeltaClient(
-                settings.delta_base_url,
-                timeout_seconds=settings.delta_timeout_seconds,
-                max_retries=settings.delta_max_retries,
-                pause_seconds=settings.delta_request_pause_seconds,
-                user_agent=settings.user_agent,
-            ) as client,
-            Storage(settings.duckdb_path) as storage,
-        ):
-            ingestor = DeltaIngestor(client, storage, universe, settings)
-            results = [
-                ingestor.ingest_candles(
-                    symbol=symbol,
-                    resolution=args.resolution,
-                    start=start_dt,
-                    end=end_dt,
-                )
-                for symbol in ingestor.resolve_symbols(args.symbols)
-            ]
+        with Storage(settings.duckdb_path) as storage:
+            client = _client_for(settings, _venue_for_symbols(universe, args.symbols))
+            with client:
+                ingestor = _ingestor_for(client, storage, universe, settings, args.symbols)
+                results = [
+                    ingestor.ingest_candles(
+                        symbol=symbol,
+                        resolution=args.resolution,
+                        start=start_dt,
+                        end=end_dt,
+                    )
+                    for symbol in ingestor.resolve_symbols(args.symbols)
+                ]
         return 1 if _print_results(results) else 0
 
     with (
@@ -281,23 +331,16 @@ def _cmd_backfill(args: argparse.Namespace) -> int:
     settings = _settings_from_args(args)
     universe = load_universe(args.config)
     start_dt, end_dt = resolve_window(start=args.start, end=args.end, years=args.years)
-    with (
-        DeltaClient(
-            settings.delta_base_url,
-            timeout_seconds=settings.delta_timeout_seconds,
-            max_retries=settings.delta_max_retries,
-            pause_seconds=settings.delta_request_pause_seconds,
-            user_agent=settings.user_agent,
-        ) as client,
-        Storage(settings.duckdb_path) as storage,
-    ):
-        ingestor = DeltaIngestor(client, storage, universe, settings)
-        results = ingestor.backfill(
-            start=start_dt,
-            end=end_dt,
-            symbols=args.symbols,
-            resolutions=args.resolutions,
-        )
+    with Storage(settings.duckdb_path) as storage:
+        client = _client_for(settings, _venue_for_symbols(universe, args.symbols))
+        with client:
+            ingestor = _ingestor_for(client, storage, universe, settings, args.symbols)
+            results = ingestor.backfill(
+                start=start_dt,
+                end=end_dt,
+                symbols=args.symbols,
+                resolutions=args.resolutions,
+            )
     print(f"window: {start_dt.isoformat()} -> {end_dt.isoformat()}")
     return 1 if _print_results(results) else 0
 
@@ -306,24 +349,17 @@ def _cmd_derivatives(args: argparse.Namespace) -> int:
     settings = _settings_from_args(args)
     universe = load_universe(args.config)
     start_dt, end_dt = resolve_window(start=args.start, end=args.end, years=args.years)
-    with (
-        DeltaClient(
-            settings.delta_base_url,
-            timeout_seconds=settings.delta_timeout_seconds,
-            max_retries=settings.delta_max_retries,
-            pause_seconds=settings.delta_request_pause_seconds,
-            user_agent=settings.user_agent,
-        ) as client,
-        Storage(settings.duckdb_path) as storage,
-    ):
-        ingestor = DeltaIngestor(client, storage, universe, settings)
-        results = ingestor.backfill_derivatives(
-            start=start_dt,
-            end=end_dt,
-            symbols=args.symbols,
-            resolutions=args.resolutions,
-            categories=args.categories,
-        )
+    with Storage(settings.duckdb_path) as storage:
+        client = _client_for(settings, _venue_for_symbols(universe, args.symbols))
+        with client:
+            ingestor = _ingestor_for(client, storage, universe, settings, args.symbols)
+            results = ingestor.backfill_derivatives(
+                start=start_dt,
+                end=end_dt,
+                symbols=args.symbols,
+                resolutions=args.resolutions,
+                categories=args.categories,
+            )
     print(f"window: {start_dt.isoformat()} -> {end_dt.isoformat()}")
     return 1 if _print_results(results) else 0
 
