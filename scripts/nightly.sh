@@ -10,6 +10,7 @@ CONTEXT="${QUANT_DESK_INGEST_CONTEXT:-1}"
 NOTIFY="${QUANT_DESK_NOTIFY:-0}"
 PAPER="${QUANT_DESK_PAPER:-1}"
 DECISION="${QUANT_DESK_DECISION_TIME:-}"
+CONFIG="${QUANT_DESK_CONFIG:-}"
 US_OPEN_GUARD="${QUANT_DESK_US_OPEN_GUARD:-0}"
 
 if [[ "$US_OPEN_GUARD" == "1" ]]; then
@@ -31,6 +32,9 @@ if [[ -z "$DECISION" || "$DECISION" == "auto" ]]; then
 fi
 
 ARGS=(nightly --refresh-days "$DAYS" --decision-time "$DECISION")
+if [[ -n "$CONFIG" ]]; then
+  ARGS+=(--config "$CONFIG")
+fi
 if [[ "$CONTEXT" == "0" ]]; then
   ARGS+=(--no-context)
 fi
@@ -41,5 +45,5 @@ if [[ "$NOTIFY" == "1" ]]; then
   ARGS+=(--notify)
 fi
 
-echo "$(date '+%Y-%m-%d %H:%M:%S %Z') run: decision=$DECISION paper=$PAPER context=$CONTEXT notify=$NOTIFY"
+echo "$(date '+%Y-%m-%d %H:%M:%S %Z') run: decision=$DECISION paper=$PAPER context=$CONTEXT notify=$NOTIFY config=${CONFIG:-default}"
 exec "$BIN" "${ARGS[@]}"

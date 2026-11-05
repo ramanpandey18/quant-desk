@@ -1,0 +1,20 @@
+name: delta-india-perps-btc-eth-v1
+venue: delta_india
+timeframes:
+  - 4h
+  - 1d
+
+symbols:
+  - symbol: BTCUSD
+    asset: BTC
+    tier: A
+    role: core
+    max_equity_pct: 15
+    notes: Deepest book; primary directional and regime anchor.
+
+  - symbol: ETHUSD
+    asset: ETH
+    tier: A
+    role: core
+    max_equity_pct: 15
+    notes: Deep liquidity; second core exposure.

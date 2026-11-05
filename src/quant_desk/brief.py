@@ -15,6 +15,7 @@ from quant_desk.analysis import (
 )
 from quant_desk.config import UniverseConfig
 from quant_desk.constants import RESOLUTION_SECONDS
+from quant_desk.indicators import MovingAverageSnapshot, moving_average_snapshot
 from quant_desk.models import DecisionLogEntry, NewsItem, NightlyRun, utc_now
 from quant_desk.portfolio import (
     AggregateSignal,
@@ -89,6 +90,7 @@ class MarketBrief:
     tone_details: tuple[str, ...]
     actionable: tuple[BriefTrade, ...]
     near_misses: tuple[NearMiss, ...]
+    trends: tuple[MovingAverageSnapshot, ...]
     news: tuple[TaggedNews, ...]
     warnings: tuple[str, ...]
 
@@ -164,6 +166,14 @@ def _plain_pct(value: float | None, digits: int = 1) -> str:
     return "n/a" if value is None else f"{value:.{digits}%}"
 
 
+def _price(value: float | None, digits: int = 2) -> str:
+    if value is None:
+        return "n/a"
+    if 0 < abs(value) < 1:
+        return f"{value:,.4f}"
+    return f"{value:,.{digits}f}"
+
+
 def _market_tone(
     macro: dict[str, float | None],
     sentiment: dict[str, float | None],
@@ -232,6 +242,7 @@ def _trade_thesis(
     *,
     tone: str,
     tone_details: tuple[str, ...],
+    ma_snapshot: MovingAverageSnapshot | None = None,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     snapshot = snapshots.get((recommendation.symbol, recommendation.resolution))
     if snapshot is None:
@@ -266,6 +277,45 @@ def _trade_thesis(
             trend is not None and not trend_supports
         ):
             cautions.append("Trend/momentum is not aligned with this trade direction.")
+    if (
+        ma_snapshot is not None
+        and ma_snapshot.sma_200 is not None
+        and ma_snapshot.price_vs_sma_200 is not None
+        and ma_snapshot.sma_trend_50_200 is not None
+    ):
+        cross = f" ({ma_snapshot.cross})" if ma_snapshot.cross else ""
+        ma_line = (
+            "Long-term trend: "
+            f"price {_pct(ma_snapshot.price_vs_sma_50)} vs SMA50, "
+            f"{_pct(ma_snapshot.price_vs_sma_200)} vs SMA200; "
+            f"SMA50/SMA200 {_pct(ma_snapshot.sma_trend_50_200)}{cross}."
+        )
+        long_term_supports = (
+            recommendation.side == "long"
+            and ma_snapshot.price_vs_sma_200 > 0
+            and ma_snapshot.sma_trend_50_200 > 0
+        ) or (
+            recommendation.side == "short"
+            and ma_snapshot.price_vs_sma_200 < 0
+            and ma_snapshot.sma_trend_50_200 < 0
+        )
+        if long_term_supports:
+            support.append(ma_line)
+        else:
+            cautions.append(
+                f"{ma_line} Long-term trend is not aligned with this trade direction."
+            )
+        short_term_conflict = (
+            recommendation.side == "long"
+            and ma_snapshot.price_vs_sma_50 is not None
+            and ma_snapshot.price_vs_sma_50 < 0
+        ) or (
+            recommendation.side == "short"
+            and ma_snapshot.price_vs_sma_50 is not None
+            and ma_snapshot.price_vs_sma_50 > 0
+        )
+        if short_term_conflict:
+            cautions.append("Price is on the wrong side of SMA50 for this trade direction.")
     funding = snapshot.get("funding_rate")
     oi_change = snapshot.get("oi_change_3d")
     if funding is not None or oi_change is not None:
@@ -392,6 +442,19 @@ def build_market_brief(
     )
     tone, tone_details = _market_tone(macro_snapshot, macro_snapshot)
     warnings: list[str] = []
+    trends: list[MovingAverageSnapshot] = []
+    trend_by_symbol: dict[str, MovingAverageSnapshot] = {}
+    for symbol in dict.fromkeys(decision.symbol for decision in latest):
+        trend = moving_average_snapshot(
+            storage.read_candles(symbol, "1d"),
+            symbol=symbol,
+            as_of=decision_ts,
+        )
+        if trend is None:
+            warnings.append(f"{symbol} has no closed 1d candles for SMA context")
+            continue
+        trends.append(trend)
+        trend_by_symbol[symbol] = trend
     actionable: list[BriefTrade] = []
     for decision in latest:
         if not decision.tradeable:
@@ -412,6 +475,7 @@ def build_market_brief(
             snapshots,
             tone=tone,
             tone_details=tone_details,
+            ma_snapshot=trend_by_symbol.get(decision.symbol),
         )
         actionable.append(
             BriefTrade(
@@ -479,6 +543,7 @@ def build_market_brief(
         tone_details=tone_details,
         actionable=tuple(actionable),
         near_misses=near_misses,
+        trends=tuple(sorted(trends, key=lambda item: item.symbol)),
         news=news,
         warnings=tuple(dict.fromkeys(warnings)),
     )
@@ -510,6 +575,18 @@ def format_market_brief(
     )
     if brief.tone_details:
         lines.append("Macro: " + " | ".join(brief.tone_details))
+    if brief.trends:
+        lines.append("")
+        lines.append("TREND (1d SMA50/200)")
+        for trend in brief.trends:
+            cross = f" ({trend.cross})" if trend.cross else ""
+            lines.append(
+                f"  {trend.symbol:10} close {_price(trend.price)} "
+                f"({trend.bar_ts:%Y-%m-%d}) | "
+                f"SMA50 {_price(trend.sma_50)} ({_pct(trend.price_vs_sma_50)}) | "
+                f"SMA200 {_price(trend.sma_200)} ({_pct(trend.price_vs_sma_200)}) | "
+                f"SMA50/SMA200 {_pct(trend.sma_trend_50_200)}{cross}"
+            )
     lines.append(f"Verdict: {brief.verdict}")
     lines.append("")
     lines.append("ACTIONABLE")

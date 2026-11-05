@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 
 import numpy as np
 from sklearn.calibration import CalibratedClassifierCV
@@ -65,19 +65,30 @@ def build_signals(
         )
         for row in rows
     ]
+    as_of_utc: datetime | None = None
     if as_of is not None:
-        cutoff_ts = _as_utc(as_of)
+        as_of_utc = _as_utc(as_of)
         rows = [
             row
             for row in rows
             if _as_utc(row[ts_index])
             + timedelta(seconds=RESOLUTION_SECONDS[str(row[resolution_index])])
-            <= cutoff_ts
+            <= as_of_utc
         ]
     if not rows:
         return []
 
-    if decision_time_utc is None:
+    effective_decision_time = decision_time_utc
+    if decision_time_utc is not None and as_of_utc is not None:
+        scheduled = datetime.combine(as_of_utc.date(), decision_time_utc, tzinfo=UTC)
+        if scheduled > as_of_utc:
+            effective_decision_time = time(
+                as_of_utc.hour,
+                as_of_utc.minute,
+                as_of_utc.second,
+            )
+
+    if effective_decision_time is None:
         timed_rows = [(row[ts_index], row) for row in rows]
     else:
         selected_rows, decision_times = select_decision_rows(
@@ -85,9 +96,15 @@ def build_signals(
             ts_index=ts_index,
             symbol_index=symbol_index,
             resolution_index=resolution_index,
-            decision_time_utc=decision_time_utc,
+            decision_time_utc=effective_decision_time,
         )
         timed_rows = list(zip(decision_times, selected_rows, strict=True))
+    if as_of_utc is not None:
+        timed_rows = [
+            (timestamp, row)
+            for timestamp, row in timed_rows
+            if timestamp <= as_of_utc
+        ]
     if not timed_rows:
         return []
 

@@ -7,6 +7,7 @@ from typing import Any
 
 from quant_desk.config import SymbolConfig, UniverseConfig
 from quant_desk.constants import RESOLUTION_SECONDS
+from quant_desk.indicators import SMA_FIELDS, moving_average_snapshot
 from quant_desk.modeling import (
     DEFAULT_GBM_ITERATIONS,
     DEFAULT_GBM_LEARNING_RATE,
@@ -161,6 +162,10 @@ def _feature_values(
     }
 
 
+def _empty_technicals() -> dict[str, float | None]:
+    return {name: None for name in (*TECHNICAL_FEATURES, *SMA_FIELDS)}
+
+
 def _latest_row(
     columns: list[str],
     rows: list[tuple[object, ...]],
@@ -266,7 +271,7 @@ def analyze_asset(
             signals=[],
             aggregate=None,
             recommendation=None,
-            technicals={name: None for name in TECHNICAL_FEATURES},
+            technicals=_empty_technicals(),
             derivatives={name: None for name in DERIVATIVE_FEATURES},
             macro={name: None for name in MACRO_FEATURES},
             sentiment={name: None for name in SENTIMENT_FEATURES},
@@ -315,7 +320,7 @@ def analyze_asset(
             signals=[],
             aggregate=None,
             recommendation=None,
-            technicals={name: None for name in TECHNICAL_FEATURES},
+            technicals=_empty_technicals(),
             derivatives={name: None for name in DERIVATIVE_FEATURES},
             macro={name: None for name in MACRO_FEATURES},
             sentiment={name: None for name in SENTIMENT_FEATURES},
@@ -377,6 +382,15 @@ def analyze_asset(
     warnings.append("fundamentals unavailable in the current data stack")
     warnings.append("news is collected globally and not scored per coin")
 
+    technicals = _feature_values(columns, snapshot, TECHNICAL_FEATURES)
+    ma_snapshot = moving_average_snapshot(
+        storage.read_candles(symbol, "1d"),
+        symbol=symbol,
+        as_of=decision_ts or generated_at,
+    )
+    if ma_snapshot is not None:
+        technicals.update(ma_snapshot.technicals())
+
     return AssetAnalysis(
         query=query,
         asset=asset,
@@ -395,7 +409,7 @@ def analyze_asset(
         signals=target_signals,
         aggregate=aggregate,
         recommendation=recommendation,
-        technicals=_feature_values(columns, snapshot, TECHNICAL_FEATURES),
+        technicals=technicals,
         derivatives=_feature_values(columns, snapshot, DERIVATIVE_FEATURES),
         macro=_feature_values(columns, snapshot, MACRO_FEATURES),
         sentiment=_feature_values(columns, snapshot, SENTIMENT_FEATURES),

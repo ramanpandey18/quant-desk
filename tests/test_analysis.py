@@ -113,13 +113,17 @@ def test_analyze_known_symbol(tmp_path: Path) -> None:
     assert result.latest_price is not None
     assert result.train_rows >= 100
     assert len(result.signals) == 1
+    assert result.decision_ts <= result.generated_at
     assert result.technicals["ret_1d"] is not None
+    assert result.technicals["sma_50"] is not None
+    assert result.technicals["sma_200"] is not None
     assert "fundamentals unavailable" in " ".join(result.warnings)
 
     payload = analysis_payload(result)
     assert payload["symbol"] == "BTCUSD"
     assert payload["status"] == "ok"
     assert payload["signals"][0]["symbol"] == "BTCUSD"
+    assert payload["technicals"]["sma_200"] is not None
 
 
 def test_analyze_unknown_symbol(tmp_path: Path) -> None:

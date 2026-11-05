@@ -79,7 +79,68 @@ def test_build_signals_excludes_unclosed_bars() -> None:
         as_of=as_of,
     )
     assert len(signals) == 1
+    assert signals[0].decision_ts == start + timedelta(days=300, hours=12)
+
+
+def test_build_signals_uses_scheduled_decision_after_close() -> None:
+    columns, rows = _dataset()
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    as_of = start + timedelta(days=300, hours=16)
+    signals = build_signals(
+        columns,
+        rows,
+        horizon_days=1,
+        decision_time_utc=time(15, 30),
+        min_train_rows=100,
+        gbm_iterations=10,
+        gbm_leaves=5,
+        as_of=as_of,
+    )
+    assert len(signals) == 1
     assert signals[0].decision_ts == start + timedelta(days=300, hours=15, minutes=30)
+
+
+def test_build_signals_keeps_latest_1d_signal_when_4h_bar_is_newer() -> None:
+    columns = ["symbol", "resolution", "ts", "signal", "label_ret_1d"]
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    rows: list[tuple[object, ...]] = []
+    for index in range(20):
+        timestamp = start + timedelta(days=index)
+        rows.append(
+            (
+                "BTCUSD",
+                "1d",
+                timestamp,
+                math.sin(index / 2),
+                0.01 * math.sin(index / 2),
+            )
+        )
+    for index in range(80):
+        timestamp = start + timedelta(hours=6 * index)
+        rows.append(
+            (
+                "BTCUSD",
+                "4h",
+                timestamp,
+                math.sin(index / 5),
+                0.01 * math.sin(index / 5),
+            )
+        )
+    as_of = start + timedelta(days=19, hours=12)
+    signals = build_signals(
+        columns,
+        rows,
+        horizon_days=1,
+        decision_time_utc=time(15, 30),
+        min_train_rows=10,
+        gbm_iterations=10,
+        gbm_leaves=5,
+        as_of=as_of,
+    )
+
+    assert {signal.resolution for signal in signals} == {"1d", "4h"}
+    assert {signal.decision_ts for signal in signals} == {as_of}
+    assert all(signal.decision_ts <= as_of for signal in signals)
 
 
 def test_build_signals_returns_empty_before_first_close() -> None:

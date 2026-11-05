@@ -192,10 +192,28 @@ make brief
 ```
 
 The brief reads the latest decision snapshot without refetching data. It shows market
-tone and breadth, actionable trades with entry/stop/target/size and a data-backed
-thesis, the closest rejected near-misses with blocking reasons, and recent crypto/finance
-headlines. It is terminal-only and never places orders. A morning run does not add paper
-positions, so its brief marks those ideas as previews.
+tone and breadth, a 1d SMA50/200 trend table, actionable trades with
+entry/stop/target/size and a data-backed thesis, the closest rejected near-misses with
+blocking reasons, and recent crypto/finance headlines. It is terminal-only and never
+places orders. A morning run does not add paper positions, so its brief marks those
+ideas as previews.
+
+For a BTC/ETH-only test, point the nightly script at the smaller config and use an
+isolated database copy so production decisions stay untouched:
+
+```bash
+mkdir -p data/btc-eth-test
+cp data/quant_desk.duckdb data/btc-eth-test/quant_desk.duckdb
+
+QUANT_DESK_CONFIG=configs/universe-btc-eth.yaml \
+QUANT_DESK_DATA_DIR=data/btc-eth-test \
+QUANT_DESK_PAPER=0 \
+QUANT_DESK_INGEST_CONTEXT=0 \
+./scripts/nightly.sh
+
+quant-desk --config configs/universe-btc-eth.yaml \
+  --data-dir data/btc-eth-test brief
+```
 
 Install the two per-user launchd jobs:
 

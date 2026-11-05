@@ -10,7 +10,8 @@ from quant_desk.brief import (
     format_market_brief,
 )
 from quant_desk.config import SymbolConfig, UniverseConfig
-from quant_desk.models import DecisionLogEntry, NewsItem
+from quant_desk.indicators import MovingAverageSnapshot
+from quant_desk.models import Candle, DecisionLogEntry, NewsItem
 from quant_desk.portfolio import Recommendation, RiskConfig
 from quant_desk.readiness import ReadinessCheck
 from quant_desk.storage import Storage
@@ -68,6 +69,23 @@ def _decision() -> DecisionLogEntry:
     )
 
 
+def _candles() -> list[Candle]:
+    start = datetime(2025, 4, 1, tzinfo=UTC)
+    return [
+        Candle(
+            symbol="BTCUSD",
+            resolution="1d",
+            ts=start + timedelta(days=index),
+            open=100.0 + index,
+            high=100.0 + index,
+            low=100.0 + index,
+            close=100.0 + index,
+            volume=1.0,
+        )
+        for index in range(250)
+    ]
+
+
 def test_build_and_format_market_brief(tmp_path, monkeypatch) -> None:
     columns = [
         "symbol",
@@ -111,6 +129,7 @@ def test_build_and_format_market_brief(tmp_path, monkeypatch) -> None:
         lambda *args, **kwargs: ReadinessCheck((), ("minor warning",)),
     )
     with Storage(tmp_path / "test.duckdb") as storage:
+        storage.upsert_candles(_candles())
         storage.save_paper_recommendations([_recommendation()], horizon_days=7)
         storage.save_decision_log([_decision()])
         brief = build_market_brief(
@@ -122,12 +141,44 @@ def test_build_and_format_market_brief(tmp_path, monkeypatch) -> None:
     assert len(brief.actionable) == 1
     assert brief.actionable[0].recommendation.symbol == "BTCUSD"
     assert any("Model:" in line for line in brief.actionable[0].support)
+    assert any("Long-term trend" in line for line in brief.actionable[0].support)
     assert "minor warning" in " ".join(brief.warnings)
+    assert len(brief.trends) == 1
+    assert brief.trends[0].cross == "golden"
     text = format_market_brief(brief)
     assert "ACTIONABLE" in text
+    assert "TREND (1d SMA50/200)" in text
+    assert "SMA50" in text
+    assert "SMA200" in text
     assert "BTCUSD LONG 1d" in text
     assert "NEAR MISSES" in text
     assert "No orders were placed" in text
+
+
+def test_trade_thesis_flags_sma_conflict() -> None:
+    snapshot = MovingAverageSnapshot(
+        symbol="BTCUSD",
+        resolution="1d",
+        as_of=DECISION,
+        bar_ts=DECISION - timedelta(days=1),
+        price=80.0,
+        sma_50=85.0,
+        sma_200=90.0,
+        price_vs_sma_50=80.0 / 85.0 - 1.0,
+        price_vs_sma_200=80.0 / 90.0 - 1.0,
+        sma_trend_50_200=85.0 / 90.0 - 1.0,
+    )
+    support, cautions = _trade_thesis(
+        _recommendation(),
+        _decision(),
+        {("BTCUSD", "1d"): {}},
+        tone="mixed",
+        tone_details=(),
+        ma_snapshot=snapshot,
+    )
+    assert not any("Long-term trend" in line for line in support)
+    assert any("Long-term trend is not aligned" in line for line in cautions)
+    assert any("wrong side of SMA50" in line for line in cautions)
 
 
 def test_news_tags_coin_and_macro() -> None:
