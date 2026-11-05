@@ -1,0 +1,43 @@
+name: delta-india-perps-crypto-binance-delta-coinbase-v1
+venue: delta_india
+timeframes:
+  - 4h
+  - 1d
+
+symbols:
+  - symbol: BTCUSD
+    asset: BTC
+    tier: A
+    role: core
+    max_equity_pct: 15
+    notes: Delta India perpetual (primary India venue).
+  - symbol: ETHUSD
+    asset: ETH
+    tier: A
+    role: core
+    max_equity_pct: 15
+    notes: Delta India perpetual (primary India venue).
+  - symbol: BTCUSDT
+    asset: BTC
+    tier: A
+    role: crypto_binance
+    max_equity_pct: 15
+    notes: Binance USDⓈM perpetual.
+  - symbol: ETHUSDT
+    asset: ETH
+    tier: A
+    role: crypto_binance
+    max_equity_pct: 15
+    notes: Binance USDⓈM perpetual.
+  - symbol: BTC-US
+    asset: BTC
+    tier: A
+    role: crypto_coinbase
+    max_equity_pct: 15
+    notes: Coinbase crypto perpetual.
+  - symbol: ETH-US
+    asset: ETH
+    tier: A
+    role: crypto_coinbase
+    max_equity_pct: 15
+    notes: Coinbase crypto perpetual.

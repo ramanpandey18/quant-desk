@@ -19,6 +19,18 @@ def test_load_project_universe() -> None:
     assert universe.timeframes == ["4h", "1d"]
 
 
+def test_load_crypto_binance_delta_coinbase_universe() -> None:
+    universe = load_universe(
+        ROOT / "configs" / "universe-crypto-binance-delta-coinbase.yaml"
+    )
+    assert universe.name == "delta-india-perps-crypto-binance-delta-coinbase-v1"
+    assert len(universe.symbol_names) == 6
+    assert "BTCUSD" in universe.symbol_names
+    assert "BTCUSDT" in universe.symbol_names
+    assert "BTC-US" in universe.symbol_names
+    assert universe.timeframes == ["4h", "1d"]
+
+
 def test_duplicate_symbols_are_rejected() -> None:
     with pytest.raises(ValidationError):
         UniverseConfig.model_validate(

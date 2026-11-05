@@ -70,6 +70,7 @@ class SymbolConfig(BaseModel):
     max_equity_pct: float = Field(gt=0, le=100)
     notes: str = ""
     enabled: bool = True
+    venue: str = ""
 
 
 class UniverseConfig(BaseModel):
@@ -105,6 +106,9 @@ class UniverseConfig(BaseModel):
     @property
     def symbol_names(self) -> list[str]:
         return [item.symbol for item in self.enabled_symbols]
+
+    def symbols_for_venue(self, venue: str) -> list[SymbolConfig]:
+        return [item for item in self.enabled_symbols if item.venue == venue]
 
 
 def load_universe(path: Path | str) -> UniverseConfig:
